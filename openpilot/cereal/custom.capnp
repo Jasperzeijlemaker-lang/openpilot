@@ -483,7 +483,20 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   }
 }
 
-struct CustomReserved10 @0xcb9fd56c7057593a {
+struct CutInStateSP @0xcb9fd56c7057593a {
+  enabled @0 :Bool;
+  state @1 :UInt8;            # 0 none, 1 intent (blinker only), 2 committed (moving into our lane)
+  targetId @2 :Int32;
+  source @3 :Text;            # "radar" or "model"
+  dRel @4 :Float32;           # m
+  y @5 :Float32;              # m, + = right of path
+  vLead @6 :Float32;          # m/s
+  latSpeedToward @7 :Float32; # m/s toward our lane
+  timeToEntry @8 :Float32;    # s until near side crosses our lane line
+  blinkerProb @9 :Float32;    # signal facing our lane
+  motionScore @10 :Float32;
+  yieldAccel @11 :Float32;    # m/s^2, gentle decel used for blinker-only intent
+  virtualLeadDRel @12 :Float32;
 }
 
 struct CustomReserved11 @0xc2243c65e0340384 {

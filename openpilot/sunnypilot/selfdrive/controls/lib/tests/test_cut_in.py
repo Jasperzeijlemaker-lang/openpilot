@@ -1,0 +1,185 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+Scenario tests for Cut-In Assist: simulated cars beside us, with and without blinkers.
+"""
+import numpy as np
+
+from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.blinker_detector import BlinkerDetector, flash_probability, light_scores_nv12
+from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.cut_in_predictor import (
+  DT, YIELD_A_MIN, CutInPredictor, CutInState, TargetObs)
+from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.projection import vehicle_box
+
+V_EGO = 25.0  # m/s (~56 mph)
+
+
+def run(pred, seconds, make_target, ego_blinker=False):
+  out = []
+  for i in range(int(seconds / DT)):
+    t = i * DT
+    tgt = make_target(t)
+    out.append(pred.update(V_EGO, [tgt] if tgt is not None else [], ego_blinker=ego_blinker))
+  return out
+
+
+def first_time(results, state):
+  for i, r in enumerate(results):
+    if r.state == state:
+      return i * DT
+  return None
+
+
+# ---------------- predictor ----------------
+
+def test_drifting_car_commits_before_entering():
+  # car in right lane center (3.6 m) moving left at 0.8 m/s; near side crosses our line (y=1.8+0.9=2.7) at t ~= 1.1 s
+  pred = CutInPredictor()
+  res = run(pred, 3.0, lambda t: TargetObs(1, d_rel=20.0, y=3.6 - 0.8 * t, v_lead=V_EGO - 2.0))
+  t_commit = first_time(res, CutInState.COMMITTED)
+  assert t_commit is not None and t_commit < 1.1, t_commit
+  vl = next(r for r in res if r.state == CutInState.COMMITTED).virtual_lead
+  assert vl is not None and vl.dRel >= 20.0 and abs(vl.vLead - (V_EGO - 2.0)) < 1e-6
+
+
+def test_steady_neighbor_ignored():
+  # adjacent car holding its lane with normal wobble: never a cut-in
+  pred = CutInPredictor()
+  res = run(pred, 5.0, lambda t: TargetObs(2, d_rel=15.0, y=3.6 + 0.12 * np.sin(2 * np.pi * 0.3 * t), v_lead=V_EGO))
+  assert all(r.state == CutInState.NONE for r in res)
+  assert all(r.yield_accel == 0.0 for r in res)
+
+
+def test_car_leaving_our_lane_ignored():
+  pred = CutInPredictor()
+  res = run(pred, 3.0, lambda t: TargetObs(3, d_rel=25.0, y=2.4 + 0.8 * t, v_lead=V_EGO))
+  assert all(r.state != CutInState.COMMITTED for r in res)
+
+
+def test_blinker_only_gives_gentle_yield():
+  pred = CutInPredictor()
+  res = run(pred, 4.0, lambda t: TargetObs(4, d_rel=12.0, y=3.6, v_lead=V_EGO - 1.0, blinker_left=0.9))
+  assert first_time(res, CutInState.INTENT) is not None
+  accels = [r.yield_accel for r in res]
+  assert min(accels) < -0.3                        # it does ease off
+  assert min(accels) >= YIELD_A_MIN - 1e-6         # but never harder than the cap
+  assert np.max(np.abs(np.diff(accels))) <= 0.8 * DT + 1e-6  # and smoothly
+  assert all(r.state != CutInState.COMMITTED for r in res)
+
+
+def test_wrong_side_blinker_ignored():
+  # right-lane car signalling RIGHT (away from us) is not a cut-in
+  pred = CutInPredictor()
+  res = run(pred, 3.0, lambda t: TargetObs(5, d_rel=12.0, y=3.6, v_lead=V_EGO, blinker_right=0.9))
+  assert all(r.state == CutInState.NONE for r in res)
+
+
+def test_blinker_makes_commit_earlier():
+  slow = lambda b: (lambda t: TargetObs(6, d_rel=18.0, y=3.6 - 0.45 * t, v_lead=V_EGO - 1.0, blinker_left=b))  # noqa: E731
+  t_plain = first_time(run(CutInPredictor(), 4.0, slow(0.0)), CutInState.COMMITTED)
+  t_blink = first_time(run(CutInPredictor(), 4.0, slow(0.9)), CutInState.COMMITTED)
+  assert t_blink is not None and t_plain is not None and t_blink < t_plain
+
+
+def test_faster_car_signalling_needs_no_yield():
+  pred = CutInPredictor()
+  res = run(pred, 3.0, lambda t: TargetObs(7, d_rel=10.0 + 4.0 * t, y=3.6, v_lead=V_EGO + 4.0, blinker_left=0.9))
+  assert all(r.yield_accel == 0.0 for r in res)
+
+
+def test_ego_blinker_suppresses_intent():
+  pred = CutInPredictor()
+  res = run(pred, 3.0, lambda t: TargetObs(8, d_rel=12.0, y=-3.6, v_lead=V_EGO, blinker_right=0.9), ego_blinker=True)
+  assert all(r.state != CutInState.INTENT for r in res)
+
+
+def test_stationary_clutter_ignored():
+  pred = CutInPredictor()
+  res = run(pred, 2.0, lambda t: TargetObs(9, d_rel=30.0 - V_EGO * t, y=2.6, v_lead=0.0))
+  assert all(r.state == CutInState.NONE for r in res)
+
+
+def test_released_when_car_vanishes():
+  pred = CutInPredictor()
+  res = run(pred, 3.0, lambda t: TargetObs(10, d_rel=20.0, y=3.6 - 1.0 * t, v_lead=V_EGO) if t < 1.5 else None)
+  assert res[int(1.4 / DT)].state == CutInState.COMMITTED
+  assert res[-1].state == CutInState.NONE
+
+
+def test_curved_road_uses_path():
+  # road curves right: our path is at y=+2.0 at 20 m. A car at y=3.8 there is in OUR lane-ish region,
+  # and a car at y=5.6 holding steady is a normal neighbour -> no cut-in.
+  pred = CutInPredictor()
+  for _ in range(60):
+    r = pred.update(V_EGO, [TargetObs(11, d_rel=20.0, y=5.6, v_lead=V_EGO)], path_y=lambda x: 0.1 * x)
+  assert r.state == CutInState.NONE
+
+
+# ---------------- blinker detector ----------------
+
+def _series(fn, seconds=2.0, hz=20.0, noise=1.0, seed=0):
+  rng = np.random.default_rng(seed)
+  t = np.arange(0, seconds, 1 / hz)
+  return t, np.array([fn(x) for x in t]) + rng.normal(0, noise, len(t))
+
+
+def test_flash_detected_at_blinker_rates():
+  for hz in (1.0, 1.5, 2.0):
+    t, v = _series(lambda x, f=hz: 40.0 * (np.sin(2 * np.pi * f * x) > 0) + 10.0)
+    assert flash_probability(t, v) > 0.6, hz
+
+
+def test_steady_and_noise_not_flashing():
+  t, v = _series(lambda x: 50.0)                       # brake light on
+  assert flash_probability(t, v) < 0.1
+  t, v = _series(lambda x: 20.0, noise=6.0, seed=3)    # sensor noise
+  assert flash_probability(t, v) < 0.3
+  t, v = _series(lambda x: 10.0 + 15.0 * x)            # car getting closer, light growing
+  assert flash_probability(t, v) < 0.2
+
+
+def test_hazards_not_directional():
+  det = BlinkerDetector()
+  for i in range(40):
+    t = i * 0.05
+    on = 40.0 if np.sin(2 * np.pi * 1.5 * t) > 0 else 5.0
+    det.add_sample(1, t, on, on)
+  est = det.estimate(1)
+  assert est.hazard > 0.5 and est.left < 0.2 and est.right < 0.2
+
+
+def test_left_signal_only():
+  det = BlinkerDetector()
+  for i in range(40):
+    t = i * 0.05
+    det.add_sample(1, t, 40.0 if np.sin(2 * np.pi * 1.5 * t) > 0 else 5.0, 8.0)
+  est = det.estimate(1)
+  assert est.left > 0.6 and est.right < 0.1
+
+
+def test_light_scores_left_vs_right():
+  h, w = 64, 96
+  y = np.full((h, w), 60, np.uint8)
+  uv = np.full((h // 2, w // 2, 2), 128, np.uint8)
+  # amber lamp on the left third
+  y[20:30, 4:20] = 190
+  uv[10:15, 2:10, 0] = 40    # Cb low
+  uv[10:15, 2:10, 1] = 190   # Cr high
+  left, right = light_scores_nv12(y, uv, (0, 0, w, h))
+  assert left > 20 and right < 1
+
+
+# ---------------- projection ----------------
+
+def test_projection_side_and_size():
+  w, h = 1928, 1208
+  ahead = vehicle_box(20.0, 0.0, [0, 0, 0], w, h)
+  right = vehicle_box(20.0, 3.6, [0, 0, 0], w, h)
+  far = vehicle_box(60.0, 0.0, [0, 0, 0], w, h)
+  assert ahead is not None and right is not None and far is not None
+  assert right[0] > ahead[0]                                   # right lane car appears to the right
+  assert (far[2] - far[0]) < (ahead[2] - ahead[0])             # farther = smaller
+  assert ahead[1] > h / 2 - 50                                 # tail lights sit a bit below the horizon
+  assert vehicle_box(6.0, 3.6, [0, 0, 0], w, h) is None        # too close/wide angle for the narrow cam
