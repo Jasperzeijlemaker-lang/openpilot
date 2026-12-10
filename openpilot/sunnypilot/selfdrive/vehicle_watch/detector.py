@@ -18,6 +18,9 @@ import numpy as np
 COCO_VEHICLES = {2: "car", 3: "motorcycle", 5: "bus", 7: "truck"}
 STRIDES = (8, 16, 32)
 NMS_IOU = 0.5
+SEAM_MARGIN = 0.03   # of a half-strip's width: a box ending this close to a half-strip's inner border was cut off by it
+SEAM_Y_IOU = 0.5     # the two pieces of one vehicle cover the same rows
+SEAM_INSIDE = 0.7    # a cut-off piece with this much of its area inside another box is part of that vehicle
 
 
 @dataclass
@@ -115,6 +118,66 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou: float = NMS_IOU) -> list[int
   return keep
 
 
+def join_seam(boxes: np.ndarray, scores: np.ndarray, cls: np.ndarray, lay: StripLayout) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+  """
+  The left and right half-strips overlap by only 10% of the picture. A vehicle wider than that (one straight ahead
+  closer than about 25 m) is cut in two: the left half-strip sees its left part, ending at its inner border, and the
+  right half-strip sees its right part, starting at its inner border. Join each such pair into one box.
+  Often one half-strip sees the whole vehicle and the other adds a cut-off sliver inside it, which overlaps too little
+  for NMS to remove: drop the sliver.
+  Works from box positions alone, so it can also be run on saved boxes.
+  """
+  if len(boxes) < 2:
+    return boxes, scores, cls
+  seam_l = lay.left_x0 + lay.tile_w        # where the left half-strip ends
+  seam_r = lay.right_x0                    # where the right half-strip starts
+  m = SEAM_MARGIN * lay.tile_w
+  left = [i for i, b in enumerate(boxes) if abs(b[2] - seam_l) <= m and b[0] < seam_r]
+  right = [i for i, b in enumerate(boxes) if abs(b[0] - seam_r) <= m and b[2] > seam_l]
+
+  def area(b):
+    return max(b[2] - b[0], 0.) * max(b[3] - b[1], 0.)
+
+  def inside(i, k):   # share of box i's area inside box k
+    a, b = boxes[i], boxes[k]
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return (w * h / area(a)) if w > 0 and h > 0 and area(a) > 0 else 0.
+
+  cut = {i for i, b in enumerate(boxes) if abs(b[0] - seam_r) <= m or abs(b[2] - seam_l) <= m}   # ends at an inner border
+  sliver = {i for i in cut if any(k != i and area(boxes[k]) > area(boxes[i]) and inside(i, k) >= SEAM_INSIDE
+                                   for k in range(len(boxes)))}
+  if sliver:
+    keep = [k for k in range(len(boxes)) if k not in sliver]
+    old = {k: n for n, k in enumerate(keep)}
+    boxes, scores, cls = boxes[keep], scores[keep], cls[keep]
+    left = [old[i] for i in left if i in old]
+    right = [old[i] for i in right if i in old]
+  pairs = []
+  for i in left:
+    for j in right:
+      a, b = boxes[i], boxes[j]
+      inter = min(a[3], b[3]) - max(a[1], b[1])
+      union = max(a[3], b[3]) - min(a[1], b[1])
+      if union > 0 and inter / union >= SEAM_Y_IOU:
+        pairs.append((inter / union, i, j))
+  if not pairs:
+    return boxes, scores, cls
+  used, new_b, new_s, new_c = set(), [], [], []
+  for _, i, j in sorted(pairs, reverse=True):
+    if i in used or j in used:
+      continue
+    used |= {i, j}
+    a, b = boxes[i], boxes[j]
+    new_b.append([a[0], min(a[1], b[1]), b[2], max(a[3], b[3])])
+    new_s.append(max(scores[i], scores[j]))
+    new_c.append(cls[i] if scores[i] >= scores[j] else cls[j])
+  keep = [k for k in range(len(boxes)) if k not in used]
+  return (np.concatenate([boxes[keep], np.array(new_b, dtype=boxes.dtype)]),
+          np.concatenate([scores[keep], np.array(new_s, dtype=scores.dtype)]),
+          np.concatenate([cls[keep], np.array(new_c, dtype=cls.dtype)]))
+
+
 def postprocess(out: np.ndarray, lay: StripLayout, conf: float = 0.3) -> list[Detection]:
   grids, strides = _grids(lay.in_size)
   o = out[0].copy()
@@ -140,7 +203,8 @@ def postprocess(out: np.ndarray, lay: StripLayout, conf: float = 0.3) -> list[De
   y1 = (cy_tile + h / 2) / lay.scale + lay.band_y0
   boxes = np.stack([x0, y0, x1, y1], 1)
   keep = nms(boxes, score)
-  return [Detection(*map(float, boxes[i]), float(score[i]), int(cls[i])) for i in keep]
+  boxes, score, cls = join_seam(boxes[keep], score[keep], cls[keep], lay)
+  return [Detection(*map(float, boxes[i]), float(score[i]), int(cls[i])) for i in range(len(boxes))]
 
 
 class VehicleDetector:

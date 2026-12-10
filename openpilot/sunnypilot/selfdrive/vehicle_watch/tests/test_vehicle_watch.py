@@ -8,7 +8,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.merge_controller import SmartCruiseControlMerge, MergeState, TRIGGER_BLINKER
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_model, make_car_state
 from openpilot.sunnypilot.selfdrive.vehicle_watch.blinker import BlinkerDetector, flash_probability, light_scores_nv12
-from openpilot.sunnypilot.selfdrive.vehicle_watch.detector import StripLayout, make_layout, postprocess
+from openpilot.sunnypilot.selfdrive.vehicle_watch.detector import StripLayout, join_seam, make_layout, postprocess
 from openpilot.sunnypilot.selfdrive.vehicle_watch.tracker import CameraModel, VehicleTracker
 from openpilot.sunnypilot.selfdrive.vehicle_watch.vehicle_watchd import fill_message
 
@@ -143,6 +143,34 @@ def test_detector_output_maps_back_to_the_picture():
 
 
 # ---------------- turn signals ----------------
+
+def _seam_layout():
+  return make_layout(964, 604, 304.)    # left half-strip ends at x=530, right one starts at x=434
+
+
+def _join(boxes, scores=None):
+  b = np.array(boxes, dtype=np.float32)
+  sc = np.array(scores or [0.8] * len(boxes), dtype=np.float32)
+  out_b, out_s, out_c = join_seam(b, sc, np.full(len(boxes), 2), _seam_layout())
+  return sorted(tuple(int(v) for v in x) for x in out_b)
+
+
+def test_vehicle_cut_in_two_by_the_strip_seam_is_joined():
+  # a close car straight ahead, x 380..600: the left strip sees 380..530, the right strip 434..600
+  assert _join([(380, 280, 530, 400), (434, 282, 600, 398)]) == [(380, 280, 600, 400)]
+
+
+def test_cut_off_sliver_inside_a_whole_vehicle_box_is_dropped():
+  # the left strip sees the whole car (333..492); the right strip adds a sliver that starts at its edge (434)
+  assert _join([(333, 272, 492, 392), (434, 290, 491, 391)]) == [(333, 272, 492, 392)]
+
+
+def test_two_separate_vehicles_near_the_seam_are_kept():
+  # a car ahead-left ending at the seam and a different, higher-up (further) car starting at the other seam
+  assert len(_join([(380, 330, 530, 400), (434, 290, 470, 318)])) == 2
+  # vehicles away from the seam are untouched
+  assert _join([(100, 300, 200, 360), (700, 300, 800, 360)]) == [(100, 300, 200, 360), (700, 300, 800, 360)]
+
 
 def test_flash_detected_at_turn_signal_rates_only():
   t = np.arange(0, 2.5, 0.05)
