@@ -65,15 +65,10 @@ class CruiseLayout(Widget):
 
     self.cut_in_toggle = toggle_item_sp(
       title=tr("Cut-In Assist (Alpha)"),
-      description=tr("Watches cars next to you drift toward your lane and slows down earlier for them, like a careful driver. " +
+      description=tr("Uses the road camera only (no radar) to spot cars next to you drifting or signalling toward your lane. " +
+                     "Lifts off gently first, and brakes once a car is actually crossing into your lane. " +
                      "Works with sunnypilot Longitudinal Control only. You must still watch the road and brake yourself when needed."),
       param="CutInAssist")
-
-    self.cut_in_blinker_toggle = toggle_item_sp(
-      title=tr("Cut-In Assist: Read Other Cars' Blinkers"),
-      description=tr("Also looks for flashing turn signals on nearby cars. A car signalling into your lane makes sunnypilot " +
-                     "ease off gently to open a gap, and react sooner if it starts moving over."),
-      param="CutInBlinkerVision")
 
     self.custom_acc_toggle = toggle_item_sp(
       title=tr("Custom ACC Speed Increments"),
@@ -106,7 +101,6 @@ class CruiseLayout(Widget):
       self.scc_m_toggle,
       self.accel_boost_toggle,
       self.cut_in_toggle,
-      self.cut_in_blinker_toggle,
       self.custom_acc_toggle,
       self.custom_acc_short_increment,
       self.custom_acc_long_increment,
@@ -159,7 +153,6 @@ class CruiseLayout(Widget):
 
       self.accel_boost_toggle.action_item.set_enabled(has_long)
       self.cut_in_toggle.action_item.set_enabled(has_long)
-      self.cut_in_blinker_toggle.action_item.set_enabled(has_long)
 
       if has_long or has_icbm:
         self.custom_acc_toggle.action_item.set_enabled(((has_long and not ui_state.CP.pcmCruise) or has_icbm) and ui_state.is_offroad())
@@ -178,7 +171,6 @@ class CruiseLayout(Widget):
       self.icbm_toggle.action_item.set_enabled(False)
       self.accel_boost_toggle.action_item.set_enabled(False)
       self.cut_in_toggle.action_item.set_enabled(False)
-      self.cut_in_blinker_toggle.action_item.set_enabled(False)
       self.icbm_toggle.set_description(tr(ONROAD_ONLY_DESCRIPTION))
 
     show_custom_acc_desc = False

@@ -98,7 +98,7 @@ def test_wrong_side_blinker_ignored():
 
 
 def test_blinker_makes_reaction_earlier():
-  slow = lambda b: (lambda t: M(7, d_rel=18.0, y=4.2 - 0.45 * t, v_lead=V_EGO - 1.0, blinker_left=b))  # noqa: E731
+  slow = lambda b: (lambda t: M(7, d_rel=18.0, y=4.8 - 0.8 * t, v_lead=V_EGO - 1.0, blinker_left=b))  # noqa: E731
   first = lambda res: min((x for x in (first_time(res, CutInState.PREDICTED), first_time(res, CutInState.COMMITTED)) if x is not None),  # noqa: E731
                           default=None)
   t_plain = first(run(CutInPredictor(), 5.0, slow(0.0)))
@@ -211,3 +211,74 @@ def test_projection_side_and_size():
   assert (far[2] - far[0]) < (ahead[2] - ahead[0])             # farther = smaller
   assert ahead[1] > h / 2 - 50                                 # tail lights sit a bit below the horizon
   assert vehicle_box(6.0, 3.6, [0, 0, 0], w, h) is None        # too close/wide angle for the narrow cam
+
+
+# ---------------- camera-only pipeline ----------------
+
+from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.vision_detector import StripLayout, make_layout, postprocess  # noqa: E402
+from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.vision_tracker import CameraModel, VisionTracker  # noqa: E402
+
+CAM = CameraModel(1928, 1208, 2648.0)
+
+
+def _box_for(cam, x, y_near_left, y_near_right, car_h=1.4):
+  """Synthetic detector box for a car whose rear spans [y_left, y_right] at forward distance x (camera frame)."""
+  f, cx, cy, h = cam.focal, cam.width / 2, cam.height / 2, cam.height_m
+  u0, u1 = cx + f * y_near_left / x, cx + f * y_near_right / x
+  v_bottom = cy + f * h / x
+  v_top = cy - f * (car_h - h) / x
+  return (u0, v_top, u1, v_bottom)
+
+
+def test_ground_geometry_distance_and_side():
+  x, yl, yr = 30.0, 2.7, 4.5           # right-lane car, near side 2.7 m right
+  gl = CAM.ground_point(*_box_for(CAM, x, yl, yr)[0::3])
+  assert abs(gl[0] - x) < 0.05 and abs(gl[1] - yl) < 0.05
+  assert CAM.ground_point(CAM.width / 2, CAM.height / 2 - 5) is None    # above the horizon: not on the road
+
+
+def test_tracker_reports_near_side_and_speed():
+  trk = VisionTracker(CAM)
+  out = []
+  for i in range(30):
+    t = i * 0.05
+    x = 30.0 + 2.0 * t                 # pulling away at 2 m/s
+    out = trk.update(t, [_box_for(CAM, x, 2.7 - 0.5 * t, 4.5 - 0.5 * t)], v_ego=25.0)
+  assert len(out) == 1
+  o = out[0]
+  assert o.source == "vision" and o.half_width is None   # predictor applies VISION_EDGE_HALF_WIDTH
+  assert abs(o.y - (2.7 - 0.5 * 1.45)) < 0.1             # near side, drifting toward us
+  assert abs(o.v_lead - 27.0) < 0.5                      # 25 + 2 m/s
+
+
+def test_tracker_box_spanning_path_is_in_lane():
+  trk = VisionTracker(CAM)
+  for i in range(5):
+    out = trk.update(i * 0.05, [_box_for(CAM, 40.0, -0.9, 0.9)], v_ego=25.0)
+  assert out and out[0].y == 0.0
+
+
+def test_tracker_skips_cut_off_boxes():
+  trk = VisionTracker(CAM)
+  for i in range(5):
+    out = trk.update(i * 0.05, [(0.0, 600.0, 300.0, 900.0)], v_ego=25.0)   # touches the image edge
+  assert out == []
+
+
+def test_detector_postprocess_maps_back_to_camera():
+  lay = make_layout(1164, 874, horizon_y=405.0)
+  assert isinstance(lay, StripLayout)
+  n = sum((416 // s) ** 2 for s in (8, 16, 32))
+  raw = np.zeros((1, n, 85), np.float32)        # YOLOX exports objectness/class already as probabilities
+  raw[..., 2:4] = 0.0
+  # one confident "car" in the bottom (right) half at stride-8 cell (30, 40)
+  cell = (208 // 8 + 12) * (416 // 8) + 30
+  raw[0, cell, 0:2] = 0.0
+  raw[0, cell, 2:4] = np.log(40.0 / 8)                   # 40 px box in model space
+  raw[0, cell, 4] = 1.0
+  raw[0, cell, 5 + 2] = 1.0                              # COCO class 2 = car
+  dets = postprocess(raw, lay, conf=0.5)
+  assert len(dets) == 1 and dets[0].cls == 2
+  d = dets[0]
+  assert d.x0 > lay.right_x0 and d.x1 < 1164              # landed in the right half of the camera image
+  assert lay.band_y0 <= d.y0 < d.y1 <= lay.band_y0 + lay.band_h + 1

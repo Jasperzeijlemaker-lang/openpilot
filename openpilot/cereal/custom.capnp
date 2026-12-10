@@ -485,9 +485,9 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
 
 struct CutInStateSP @0xcb9fd56c7057593a {
   enabled @0 :Bool;
-  state @1 :UInt8;            # 0 none, 1 intent (blinker only), 2 committed (moving into our lane)
+  state @1 :UInt8;            # 0 none, 1 intent (blinker only), 2 committed (over our line), 3 predicted (moving toward it)
   targetId @2 :Int32;
-  source @3 :Text;            # "radar" or "model"
+  source @3 :Text;            # "vision" (camera boxes) or "model" (driving model leads); camera only
   dRel @4 :Float32;           # m
   y @5 :Float32;              # m, + = right of path
   vLead @6 :Float32;          # m/s
@@ -497,6 +497,8 @@ struct CutInStateSP @0xcb9fd56c7057593a {
   motionScore @10 :Float32;
   yieldAccel @11 :Float32;    # m/s^2, gentle decel used for blinker-only intent
   virtualLeadDRel @12 :Float32;
+  virtualLeadPresent @13 :Bool;
+  virtualLeadVLead @14 :Float32;
 }
 
 struct CustomReserved11 @0xc2243c65e0340384 {

@@ -23,7 +23,7 @@ BOX_UP = 0.35               # m above lamp center
 BOX_DOWN = 0.25             # m below lamp center
 PAD_SIDE = 0.4              # m extra on each side (calibration error; real cars measured ~2.1-2.3 m wide on video)
 PAD_UP = 0.15               # m extra on top (SUVs/trucks have higher lamps)
-RADAR_TO_CAMERA = 1.52      # m, radar/lead dRel is measured from ~1.5 m ahead of the camera
+LEAD_TO_CAMERA = 1.52       # m, openpilot lead dRel is measured from ~1.5 m ahead of the camera
 
 # device frame: x forward, y right, z down. view frame: x right, y down, z forward
 _VIEW_FROM_DEVICE = np.array([[0., 1., 0.],
@@ -55,7 +55,7 @@ def vehicle_box(d_rel: float, y_right: float, rpy_calib, width: int, height: int
   if focal is None or d_rel < 3.0:
     return None
 
-  x = d_rel + RADAR_TO_CAMERA
+  x = d_rel + LEAD_TO_CAMERA
   z_lamp = CAMERA_HEIGHT - LAMP_HEIGHT  # positive = below the camera (device z is down)
   hw = CAR_HALF_WIDTH + pad_side
   top = z_lamp - BOX_UP - pad_up

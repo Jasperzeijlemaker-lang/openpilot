@@ -11,7 +11,9 @@ Two cues, combined:
      crosses our lane line ("time to entry").
   2. Intent: its turn signal on the side facing our lane (from BlinkerDetector).
 
-Outputs, from strongest to weakest (tuned on comma2k19 real highway radar, see tools/cut_in_eval):
+Camera only: targets come from the road camera (vision_tracker) or the driving model's leads, never radar.
+
+Outputs, from strongest to weakest (tuned on comma2k19 dashcam video, see tools/cut_in_eval):
   - COMMITTED: the car's near side is over our lane line and it isn't leaving. We hand the planner the
     car as a lead, so the normal follow-distance MPC handles it (it may brake firmly if it's close).
   - PREDICTED: it's moving toward our line and will cross soon, but hasn't yet. Many of these abort
@@ -29,7 +31,7 @@ DT = 0.05
 
 # geometry
 CAR_HALF_WIDTH = 0.9         # model leads report the car's center
-RADAR_EDGE_HALF_WIDTH = 0.15  # radar reports the nearest reflection (the near corner), measured on comma2k19
+VISION_EDGE_HALF_WIDTH = 0.0  # camera boxes give the car's near side directly
 DEFAULT_LANE_HALF_WIDTH = 1.8
 MIN_LANE_HALF_WIDTH = 1.5
 MAX_LANE_HALF_WIDTH = 2.3
@@ -37,17 +39,17 @@ ADJACENT_GAP = 2.2           # m between target's near side and our lane edge to
 
 # relevance window
 MIN_D_REL = 2.0
-MAX_D_REL = 55.0             # beyond this, radar lateral noise + curvature error blur the lanes together
+MAX_D_REL = 55.0             # beyond this, lateral noise + curvature error blur the lanes together
 MIN_TARGET_SPEED = 2.0       # ignore stationary clutter (parked cars, signs) unless we're crawling
 
 # motion cue
 LAT_HIST_S = 3.0
 LAT_FIT_S = 0.6              # s, grows with distance (see lat_fit_window)
-MIN_TOWARD_SPEED = 0.3       # m/s at close range, lane-keeping wobble is usually below this
-TOWARD_SPEED_PER_M = 0.004   # m/s per m of range, radar lateral noise grows with distance
+MIN_TOWARD_SPEED = 0.6       # m/s at close range, lane-keeping wobble is usually below this
+TOWARD_SPEED_PER_M = 0.004   # m/s per m of range, lateral noise grows with distance
 CAME_FROM_OUTSIDE_S = 3.0    # straddling only counts if the car was outside our lane this recently
 PASSING_V_REL = -2.0         # m/s, we're overtaking this car...
-PASSING_MAX_D = 40.0         # m, ...at close range: radar reflection slides along its body as we pass
+PASSING_MAX_D = 40.0         # m, ...at close range: its visible edge shifts as we pass
 PASSING_EXTRA_TOWARD = 0.5   # m/s, so demand clearer sideways motion before reacting
 TTE_COMMIT = 2.0             # s, predict entry when it's this close
 TTE_COMMIT_WITH_BLINKER = 3.5
@@ -61,7 +63,7 @@ INTENT_MAX_GAP = 1.4
 
 # persistence / hysteresis (frames at 20 Hz)
 COMMIT_FRAMES = 2
-PREDICT_FRAMES = 4
+PREDICT_FRAMES = 6
 INTENT_FRAMES = 6
 COMMIT_HOLD_S = 1.0
 PREDICT_HOLD_S = 0.6
@@ -86,11 +88,11 @@ class CutInState(IntEnum):
 class TargetObs:
   """One vehicle observation for this frame."""
   target_id: int
-  d_rel: float                 # m, forward distance (radar convention)
+  d_rel: float                 # m, forward distance (lead convention: camera x - 1.52 m)
   y: float                     # m, lateral offset, + = right
   v_lead: float                # m/s, absolute speed
   a_lead: float = 0.0
-  source: str = "radar"        # "radar" or "model"
+  source: str = "vision"       # "vision" (camera boxes, y = near side) or "model" (driving model leads, y = center)
   pred_lat_speed: float | None = None  # m/s (+ = moving right), model's own prediction if available
   half_width: float | None = None      # m from reported y to the car's near side; default by source
   blinker_left: float = 0.0    # target's own left signal probability
@@ -211,7 +213,7 @@ class CutInPredictor:
     tr.last_seen = self._t
 
     side = 1 if y_path > 0 else -1           # +1: target on our right
-    obj_hw = obs.half_width if obs.half_width is not None else (RADAR_EDGE_HALF_WIDTH if obs.source == "radar" else CAR_HALF_WIDTH)
+    obj_hw = obs.half_width if obs.half_width is not None else (VISION_EDGE_HALF_WIDTH if obs.source == "vision" else CAR_HALF_WIDTH)
     gap = abs(y_path) - obj_hw - half_w      # m between its near side and our lane line (<0: over the line)
     if gap > 0.2:
       tr.last_outside_t = self._t
@@ -223,7 +225,7 @@ class CutInPredictor:
       lat = 0.5 * lat + 0.5 * obs.pred_lat_speed
     toward = -side * lat                     # + = moving toward our lane center
     v_min = min_toward_speed(obs.d_rel)
-    if obs.source == "radar" and obs.v_lead - v_ego < PASSING_V_REL and obs.d_rel < PASSING_MAX_D:
+    if obs.v_lead - v_ego < PASSING_V_REL and obs.d_rel < PASSING_MAX_D:
       v_min += PASSING_EXTRA_TOWARD
 
     # Already centered in our lane: normal lead logic owns it, unless we're already tracking it coming in.
@@ -322,9 +324,7 @@ class CutInPredictor:
       res = self._committed
       res.virtual_lead = VirtualLead(dRel=res.d_rel, vLead=max(0.0, res.v_lead), aLeadK=0.0,
                                      yRel=-res.y, vRel=res.v_lead - v_ego, vLeadK=res.v_lead,
-                                     modelProb=1.0 if res.source == "radar" else 0.0,
-                                     radar=res.source == "radar",
-                                     radarTrackId=res.target_id if res.source == "radar" else -1)
+                                     modelProb=0.0, radar=False, radarTrackId=-1)
       self._yield_accel = self._ramp(0.0, PREDICT_JERK)
       res.yield_accel = self._yield_accel
       return res
