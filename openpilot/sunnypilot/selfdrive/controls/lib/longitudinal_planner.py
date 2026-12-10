@@ -146,7 +146,7 @@ class LongitudinalPlannerSP:
     sccMerge.leadsDistance = [float(v) for v in merge.debug_dist]
     sccMerge.leadsLateralOffset = [float(v) for v in merge.debug_offset]
     sccMerge.leadsSpeed = [float(v) for v in merge.debug_speed]
-    sccMerge.radarObjects = int(merge.radar_objects)
+    sccMerge.sideVehicles = int(merge.side_objects)
     sccMerge.ready = bool(merge.ready)
     sccMerge.brakeWarning = bool(merge.brake_warning)
     exit_watch = self.scc.exit_watch

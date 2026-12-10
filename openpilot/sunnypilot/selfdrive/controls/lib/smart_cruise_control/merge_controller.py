@@ -15,7 +15,7 @@ it lowers the cruise target so the merging vehicle has room to slot in ahead of 
 
 It only ever lowers the target. Like the other Smart Cruise Control controllers, the result is
 picked up either by openpilot longitudinal control, or by ICBM, which presses the car's own
-cruise buttons (the only option on cars such as the Hyundai Ioniq 6, where the stock radar
+cruise buttons (the only option on cars such as the Hyundai Ioniq 6, where the car's own stock
 cruise stays in charge of gas and brake).
 
 All thresholds below are first estimates. Use "test only" mode and the logged
@@ -35,7 +35,6 @@ Failsafes, in the order they apply:
   7. Gas pedal, cruise off, our own turn signal, low speed, or the toggle going off all cancel at once.
 """
 import math
-import time
 from collections import deque
 
 import numpy as np
@@ -48,7 +47,6 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
-from openpilot.sunnypilot.selfdrive.blinker import beacon
 
 MergeState = custom.LongitudinalPlanSP.SmartCruiseControl.MergeState
 
@@ -95,11 +93,11 @@ _LANE_END_EDGE_STD = 1.  # m. Model uncertainty of the road edge on that side mu
 _LANE_END_TIME = 0.5  # s. The lane must look like it ends for this long
 
 TRIGGER_NONE, TRIGGER_MEASURED, TRIGGER_PREDICTED, TRIGGER_ENCROACHING, TRIGGER_LANE_ENDING = range(5)
-TRIGGER_RADAR_CONVERGING, TRIGGER_RADAR_SLOW, TRIGGER_RADAR_FOLLOW, TRIGGER_RADAR_EARLY = 5, 6, 7, 8
+TRIGGER_SIDE_CONVERGING, TRIGGER_SIDE_SLOW, TRIGGER_SIDE_FOLLOW, TRIGGER_SIDE_EARLY = 5, 6, 7, 8
 TRIGGER_BLINKER = 9
 
 # Pass or wait. A vehicle that wants into our lane is only worth slowing for if we cannot simply be past it first.
-_PASS_CLEAR_GAP = 10.  # m. Radar distance is our nose to its tail. Add both car lengths to be clear in front
+_PASS_CLEAR_GAP = 10.  # m. Measured distance is our nose to its tail. Add both car lengths to be clear in front
 _PASS_MARGIN = 1.  # s. We must be clear at least this long before it would arrive
 _PASS_MAX_TIME = 4.  # s. Never plan on a pass that takes longer than this
 _PASS_MIN_CLOSING = 1.5  # m/s. We must really be faster
@@ -125,54 +123,58 @@ _FIT_GAP_ON_ARRIVAL = 0.9  # s of our travel still left when it reaches our lane
 _FIT_IGNORE_CLOSING = 2.  # m/s
 _FIT_MAX_ARRIVAL_TIME = 4.  # s. Do not look further ahead than this when working out the gap on arrival
 
-# Turn signals seen by Blinker Watch (camera). A signal is a hint, not a move: it gives a head start, nothing more.
-_BLINKER_MAX_AGE = 1.2  # s. Blinker Watch repeats its note 5 times a second while a signal is flashing
-_BLINKER_READ_EVERY = 4  # model frames between looks at the note
-_BLINKER_MATCH_DIST = 6.  # m. The note and the radar must agree on where that vehicle is
+# Turn signals seen by Vehicle Watch (camera). A signal is a hint, not a move: it gives a head start, nothing more.
+_BLINKER_MAX_AGE = 1.2  # s. A signal stays counted this long after Vehicle Watch last reported it
+_BLINKER_MATCH_DIST = 6.  # m. Where the signal was seen and where that vehicle is now must agree
 _BLINKER_MAX_DIST = 60.  # m
 _BLINKER_DELTA = 5. * CV.MPH_TO_MS  # signalling toward our lane: come down to its speed plus this, before it moves
 
-# --- The car's own radar (when it reports its object list, see sunnypilot/selfdrive/car/merge_radar.py) ---
-# Unlike the camera model, the radar reports vehicles in the lanes beside us. Two things are acted on:
+# --- Vehicles beside us, from the road camera (Vehicle Watch, see sunnypilot/selfdrive/vehicle_watch). No radar. ---
+# Unlike the driving model's leads, Vehicle Watch reports vehicles in the lanes beside us. Two things are acted on:
 #   converging: a vehicle beside us is moving sideways toward our path           -> make room, match its speed
 #   slow:       vehicles beside us are much slower than us (a queue, an on-ramp) -> defensive: limit how fast we pass them
-_RADAR_MIN_OBJ_SPEED = 4.  # m/s. Slower than this over the ground: a sign, a barrier, a parked car. Ignore
-# ...and slower than this share of our own speed: a wall or barrier the radar gives a made-up speed of 10 to 20 mph
+_SIDE_MIN_OBJ_SPEED = 4.  # m/s. Slower than this over the ground: a sign, a barrier, a parked car. Ignore
+# ...and slower than this share of our own speed: a wall or barrier mistaken for a slow vehicle
 # (2026-11-26 16:02: a row of those beside the lane pulled the set speed down). Real slow traffic is well above it.
-_RADAR_MIN_OBJ_SPEED_SHARE = 0.4
+_SIDE_MIN_OBJ_SPEED_SHARE = 0.4
 # Camera-only candidates. 2026-11-26 09:28 and 16:10: the camera reported a "vehicle" 4 m ahead doing 2 mph while we
 # did 68. That set off a slowdown and the brake warning.
 _CAMERA_MIN_DIST = 8.  # m
 _CAMERA_MIN_SPEED_SHARE = 0.2
-_RADAR_SEEN_TIME = 30.  # s. Radar objects seen this recently: the radar works
-_RADAR_MIN_DIST = 4.  # m
-_RADAR_MAX_DIST = 160.  # m
-_RADAR_IN_PATH_OFFSET = 1.3  # m. Closer to our path than this: in our lane, the stock cruise handles it
-_RADAR_MAX_OFFSET = 8.5  # m. About two lanes to the side. An on-ramp usually starts that far out
-_RADAR_CONVERGE_MAX_OFFSET = 4.5  # m. A sideways move only counts for a vehicle in the lane next to ours
-_RADAR_CONVERGE_MAX_DIST = 90.  # m. Beyond this the radar's sideways reading is too noisy to trust a move
-_RADAR_CONVERGE_SPEED = (0.25, 3.)  # m/s toward our path, right now
-_RADAR_CONVERGE_WINDOW = 1.5  # s. ...and it must have come this much closer over this long:
-_RADAR_CONVERGE_MOVE = 0.75  # m
-_RADAR_CONVERGE_AVG = 5  # readings averaged at each end of the window, so one jittery reading cannot fake a move
-_RADAR_CONVERGE_MAX_FASTER = 0.5  # m/s. A vehicle faster than us needs no room
-_RADAR_CONFIRM_TIME = 0.4  # s. A radar object must be tracked this long before it counts
-_RADAR_PASS_DELTA = 20. * CV.MPH_TO_MS  # Defensive mode: never pass vehicles beside us more than this much faster
+_SIDE_SEEN_TIME = 30.  # s. Vehicle Watch reported vehicles this recently: it works
+_SIDE_MIN_DIST = 4.  # m
+_SIDE_MAX_DIST = 160.  # m
+_SIDE_IN_PATH_OFFSET = 1.3  # m. Closer to our path than this: in our lane, the stock cruise handles it
+_SIDE_MAX_OFFSET = 8.5  # m. About two lanes to the side. An on-ramp usually starts that far out
+_SIDE_CONVERGE_MAX_OFFSET = 4.5  # m. A sideways move only counts for a vehicle in the lane next to ours
+_SIDE_CONVERGE_MAX_DIST = 40.  # m. Beyond this the camera's sideways reading is too noisy to trust a move (dashcam video replay)
+_SIDE_CONVERGE_SPEED = (0.25, 3.)  # m/s toward our path, right now
+_SIDE_CONVERGE_WINDOW = 1.5  # s. ...and it must have come this much closer over this long:
+_SIDE_CONVERGE_MOVE = 0.9  # m. Less let a far vehicle's distance estimate settling count as a move (video replay)
+_SIDE_CONVERGE_AVG = 5  # readings averaged at each end of the window, so one jittery reading cannot fake a move
+_SIDE_CONVERGE_MAX_FASTER = 0.5  # m/s. A vehicle faster than us needs no room
+_SIDE_CONFIRM_TIME = 0.4  # s. A vehicle must be tracked this long before it counts
+_SIDE_PASS_DELTA = 20. * CV.MPH_TO_MS  # Defensive mode: never pass vehicles beside us more than this much faster
 # A slow line that is leaving the highway is no reason to slow down. It shows as a line of slow vehicles whose
 # sideways distance from our path grows the further ahead they are, or as one slow vehicle moving steadily away.
 _EXIT_PEEL_MIN_SLOWER = 3.  # m/s slower than us to count as part of a slow line
 _EXIT_PEEL_MIN_SPAN = 15.  # m between the nearest and the farthest vehicle of the line
 _EXIT_PEEL_SLOPE = 0.035  # m sideways per m ahead (1.75 m over 50 m)
 _EXIT_PEEL_AWAY_SPEED = 0.3  # m/s sideways away from us, for a single vehicle
-_RADAR_SLOW_TTC = 10.  # s. Defensive mode starts when we would reach the slow vehicle within this time
-_RADAR_SLOW_MIN_DELTA = 2.  # m/s over the pass limit before defensive mode reacts at all
-_RADAR_TRACK_JUMP_DIST = 4.  # m between frames: the radar reused the slot for another object
+_SIDE_SLOW_TTC = 0.  # s. Off: the camera's speed of far vehicles beside us is not exact enough to judge 'much slower' (video replay)
+_SIDE_SLOW_MIN_DELTA = 2.  # m/s over the pass limit before defensive mode reacts at all
+# Vehicle Watch also reports how fast the DIRECTION to each vehicle turns. That is measured straight from the picture,
+# while distance (and so sideways position) is a camera estimate that can drift as a far vehicle comes closer.
+# When it is reported, a sideways move only counts if the direction agrees (2026-12 video replay: slower cars in the
+# next lane, first seen far away, looked like they were moving over while their distance estimate corrected).
+_SIDE_BEARING_TOWARD = 0.4  # m/s toward our path, from the direction alone
+_SIDE_TRACK_JUMP_DIST = 4.  # m between frames: the tracker gave the id to another vehicle
 # Early: a vehicle further out that is coming across quickly and would reach our lane within a few seconds.
 # The evidence is weaker than for a vehicle right next to us, so the response is gentler.
-_RADAR_EARLY_WINDOW = 1.  # s
-_RADAR_EARLY_MOVE = 1.2  # m toward our path within that window. An ordinary lane change is slower than this
-_RADAR_EARLY_TIME_TO_LANE = 4.  # s until it reaches our lane at its current sideways speed
-_RADAR_EARLY_DELTA = 0.  # match its speed. The cruise slows so gently that a softer first step only wastes time
+_SIDE_EARLY_WINDOW = 1.  # s
+_SIDE_EARLY_MOVE = 1.2  # m toward our path within that window. An ordinary lane change is slower than this
+_SIDE_EARLY_TIME_TO_LANE = 4.  # s until it reaches our lane at its current sideways speed
+_SIDE_EARLY_DELTA = 0.  # match its speed. The cruise slows so gently that a softer first step only wastes time
 # Get ready: this car can only slow down by pressing the cruise 'speed down' button, and the set speed often sits
 # well above the speed we are really driving (traffic). Pressing it down to our speed takes seconds and slows nothing.
 # So when a vehicle beside us starts drifting our way, do that part in advance. It does not slow the car.
@@ -189,12 +191,12 @@ _BRAKE_WARN_DECEL = 1.0  # m/s2 needed to keep that distance. The cruise manages
 _BRAKE_WARN_CROSSING_SPEED = 1.0  # m/s sideways toward us: counts even when it is still more than a lane away
 _BRAKE_WARN_MAX_OFFSET = 4.  # m. It must be next to our lane or entering it
 _BRAKE_WARN_HOLD_TIME = 1.5  # s
-_RADAR_EARLY_MAX_DIST = 60.  # m. Further out the radar's sideways reading is too jumpy to act on a short move
+_SIDE_EARLY_MAX_DIST = 0.  # m. Off: with the camera a quick move further out was mostly a distance estimate settling (video replay)
 # Follow-through: once a vehicle made us slow down, keep the lower speed until it is in our lane or clearly not coming.
-_RADAR_FOLLOW_TIME = 8.  # s after the last real trigger. A vehicle that just drives next to us is let go after this
-_RADAR_FOLLOW_MAX_OFFSET = 5.  # m
-_RADAR_FOLLOW_MAX_FASTER = 2.  # m/s. It is pulling away; no room needed
-_RADAR_FOLLOW_MAX_AWAY = 0.3  # m/s sideways away from our path: it changed its mind
+_SIDE_FOLLOW_TIME = 8.  # s after the last real trigger. A vehicle that just drives next to us is let go after this
+_SIDE_FOLLOW_MAX_OFFSET = 5.  # m
+_SIDE_FOLLOW_MAX_FASTER = 2.  # m/s. It is pulling away; no room needed
+_SIDE_FOLLOW_MAX_AWAY = 0.3  # m/s sideways away from our path: it changed its mind
 _DEBUG_SLOTS = 3
 
 _CLOSING_FILTER_TAU = 0.4  # s. Low-pass on the measured sideways speed
@@ -242,7 +244,7 @@ def _finite(*values: float) -> bool:
 class MergeCandidate:
   def __init__(self, dist: float, offset: float, closing_speed: float, v_lead: float, trigger: int = TRIGGER_NONE, slot: int = -1,
                fits_ahead: bool = False):
-    self.slot = slot  # radar slot of the vehicle, -1 for camera candidates
+    self.slot = slot  # Vehicle Watch id of the vehicle, -1 for driving-model candidates
     self.fits_ahead = fits_ahead  # it arrives with room to spare in front of us
     self.dist = dist
     self.offset = offset
@@ -251,18 +253,18 @@ class MergeCandidate:
     self.trigger = trigger
 
   def wanted_speed(self, v_ego: float) -> float:
-    if self.trigger == TRIGGER_RADAR_SLOW:
+    if self.trigger == TRIGGER_SIDE_SLOW:
       # Defensive: keep passing, but not much faster than the vehicles beside us.
-      return self.v_lead + _RADAR_PASS_DELTA
+      return self.v_lead + _SIDE_PASS_DELTA
     if self.trigger == TRIGGER_BLINKER:
       # It has only signalled. Take most of the speed difference out; a real move over is handled by the other triggers.
       return self.v_lead + _BLINKER_DELTA
     if self.trigger == TRIGGER_LANE_ENDING and self.slot >= 0:
-      # Radar vehicle whose lane is ending: come down to its speed so it can come in ahead of us.
+      # Vehicle beside us whose lane is ending: come down to its speed so it can come in ahead of us.
       return self.v_lead
-    if self.trigger == TRIGGER_RADAR_EARLY:
+    if self.trigger == TRIGGER_SIDE_EARLY:
       # Proactive: take most of the speed difference out before it arrives.
-      return self.v_lead + _RADAR_EARLY_DELTA
+      return self.v_lead + _SIDE_EARLY_DELTA
     if self.fits_ahead:
       return self.v_lead  # there is room already: just do not run up on it
     # Make room: a little under its speed, lower still while it is close so the gap grows.
@@ -301,8 +303,8 @@ class LeadTrack:
     self.offset = offset
 
 
-class RadarTrack:
-  """One radar slot: how long we have seen the same object and how fast it moves sideways toward our path."""
+class SideTrack:
+  """One Vehicle Watch id: how long we have seen it and how fast it moves sideways toward our path."""
 
   def __init__(self):
     self.frames = 0
@@ -310,10 +312,10 @@ class RadarTrack:
     self.offset = 0.
     self.closing_speed = 0.
     self.updated = False
-    self.history: deque[float] = deque(maxlen=_FRAMES(_RADAR_CONVERGE_WINDOW) + 1)  # |offset|, one per model frame
+    self.history: deque[float] = deque(maxlen=_FRAMES(_SIDE_CONVERGE_WINDOW) + 1)  # |offset|, one per model frame
 
   def update(self, dist: float, offset: float, dt: float) -> None:
-    same = self.frames > 0 and dt > 0. and abs(dist - self.dist) < _RADAR_TRACK_JUMP_DIST and abs(offset - self.offset) < _TRACK_JUMP_OFFSET
+    same = self.frames > 0 and dt > 0. and abs(dist - self.dist) < _SIDE_TRACK_JUMP_DIST and abs(offset - self.offset) < _TRACK_JUMP_OFFSET
     if not same:
       self.frames = 1
       self.closing_speed = 0.
@@ -334,17 +336,17 @@ class RadarTrack:
     if len(self.history) < self.history.maxlen:
       return 0.
     values = list(self.history)
-    n = _RADAR_CONVERGE_AVG
+    n = _SIDE_CONVERGE_AVG
     return sum(values[:n]) / n - sum(values[-n:]) / n
 
   @property
   def moved_closer_early(self) -> float:
     """The same over the shorter early window. 0 until we have watched it that long."""
-    count = _FRAMES(_RADAR_EARLY_WINDOW) + 1
+    count = _FRAMES(_SIDE_EARLY_WINDOW) + 1
     if len(self.history) < count:
       return 0.
     values = list(self.history)[-count:]
-    n = min(_RADAR_CONVERGE_AVG, 3)
+    n = min(_SIDE_CONVERGE_AVG, 3)
     return sum(values[:n]) / n - sum(values[-n:]) / n
 
 
@@ -370,15 +372,14 @@ class SmartCruiseControlMerge:
     self.test_only = True
     self.both_sides = False
     self.use_blinkers = False
-    self.blinkers: dict[int, tuple[int, float]] = {}  # radar slot -> (signal side: -1 left, +1 right; distance)
-    self.radar_seen_frames = 0
-    self.event_slot = -1  # radar slot of the vehicle the running slowdown is for
+    self.blinkers: dict[int, tuple[int, float]] = {}  # vehicle id -> (signal side: -1 left, +1 right; distance)
+    self.side_seen_frames = 0
+    self.event_slot = -1  # Vehicle Watch id of the vehicle the running slowdown is for
     self.merged_in = False
     self.merged_v = 0.
     self.passes = 0  # times we chose to keep our speed and pass (for the log and for replays)
     self.last_pass: tuple | None = None
-    self.mem_params = None
-    self.clock = time.monotonic
+    self.blinker_seen: dict[int, tuple[int, float, int]] = {}  # vehicle id -> (signal side, distance, frame seen)
     self.max_drop = _DEFAULT_MAX_DROP_MPH * CV.MPH_TO_MS
 
     self.state = MergeState.disabled
@@ -394,8 +395,8 @@ class SmartCruiseControlMerge:
     self.debug_offset = [0.] * _DEBUG_SLOTS
     self.debug_speed = [0.] * _DEBUG_SLOTS
     self.lane_ending = {1.: False, -1.: False}  # +1 right, -1 left
-    self.radar_tracks: dict[int, RadarTrack] = {}
-    self.radar_objects = 0
+    self.side_tracks: dict[int, SideTrack] = {}
+    self.side_objects = 0
     self.follow_slot = -1
     self.follow_side = 1.
     self.follow_frames = 0
@@ -457,31 +458,34 @@ class SmartCruiseControlMerge:
     far_x = min(max(self.v_ego * _LANE_END_FAR_T, _LANE_END_FAR_X_LIMITS[0]), _LANE_END_FAR_X_LIMITS[1])
     return max(far_x - dist, 0.) / max(v_obj, 1.)
 
-  def _read_blinkers(self) -> None:
-    """Which vehicles Blinker Watch currently sees signalling. Any problem here means 'none', never a fault."""
-    if self.frame % _BLINKER_READ_EVERY != 0:
-      return
-    self.blinkers = {}
+  def _read_blinkers(self, points) -> None:
+    """Which vehicles Vehicle Watch currently sees signalling. Any problem here means 'none', never a fault."""
     if not self.use_blinkers:
+      self.blinkers, self.blinker_seen = {}, {}
       return
     try:
-      if self.mem_params is None:
-        self.mem_params = Params(beacon.MEM_PARAMS_PATH)
-      self.blinkers = beacon.decode(self.mem_params.get(beacon.KEY), self.clock(), _BLINKER_MAX_AGE)
+      for point in points:
+        side = int(point.signal)
+        if side in (-1, 1) and _finite(float(point.dRel)):
+          self.blinker_seen[int(point.id)] = (side, float(point.dRel), self.frame)
+      max_age = _FRAMES(_BLINKER_MAX_AGE)
+      self.blinker_seen = {vid: seen for vid, seen in self.blinker_seen.items() if self.frame - seen[2] <= max_age}
+      self.blinkers = {vid: (side, dist) for vid, (side, dist, _) in self.blinker_seen.items()}
     except Exception:
-      self.blinkers = {}
+      self.blinkers, self.blinker_seen = {}, {}
 
   def _reset_tracking(self) -> None:
     for track in self.tracks:
       track.reset()
     self.candidate = None
     self.candidate_frames = 0
-    self.radar_tracks = {}
-    self.radar_objects = 0
+    self.side_tracks = {}
+    self.side_objects = 0
     self.follow_slot = -1
     self.follow_frames = 0
     self.ready_frames = 0
     self.blinkers = {}
+    self.blinker_seen = {}
     self.brake_warning_frames = 0
     for side in self.lane_ending:
       self.lane_ending[side] = False
@@ -614,10 +618,11 @@ class SmartCruiseControlMerge:
         return True  # the further ahead, the further off to the side: the line is peeling away
     return False
 
-  def _find_radar_candidate(self, sm: messaging.SubMaster, md, dt: float) -> MergeCandidate | None:
-    """Vehicles beside our lane, from the car's own radar. Returns the one that asks for the lowest speed."""
+  def _find_side_candidate(self, sm: messaging.SubMaster, md, dt: float) -> MergeCandidate | None:
+    """Vehicles beside our lane, from the road camera (Vehicle Watch). Returns the one that asks for the lowest speed."""
     try:
-      points = sm['carStateSP'].mergeRadarTracks
+      points = sm['cameraVehiclesSP'].vehicles
+      bearing_speeds = bool(getattr(sm['cameraVehiclesSP'], 'bearingSpeeds', False))
     except (KeyError, AttributeError):
       return None
 
@@ -625,15 +630,15 @@ class SmartCruiseControlMerge:
     path_y = np.asarray(md.position.y, dtype=float)
     if not (len(path_x) > 1 and len(path_x) == len(path_y) and bool(np.all(np.isfinite(path_x))) and
             bool(np.all(np.isfinite(path_y))) and bool(np.all(np.diff(path_x) > 0.))):
-      self.radar_tracks = {}
-      self.radar_objects = 0
+      self.side_tracks = {}
+      self.side_objects = 0
       return None
 
-    for track in self.radar_tracks.values():
+    for track in self.side_tracks.values():
       track.updated = False
-    self._read_blinkers()
+    self._read_blinkers(points)
 
-    max_dist = min(max(self.v_ego * _MAX_TIME_GAP, _MIN_MAX_DIST), _RADAR_MAX_DIST)
+    max_dist = min(max(self.v_ego * _MAX_TIME_GAP, _MIN_MAX_DIST), _SIDE_MAX_DIST)
     best: MergeCandidate | None = None
     best_wanted = float('inf')
     slow_candidates: list[MergeCandidate] = []
@@ -641,54 +646,57 @@ class SmartCruiseControlMerge:
     beside = 0
 
     if len(points) > 0:
-      self.radar_seen_frames = _FRAMES(_RADAR_SEEN_TIME)
+      self.side_seen_frames = _FRAMES(_SIDE_SEEN_TIME)
     self.merged_in = False
     for point in points:
-      slot, dist, y_left, v_rel = int(point.slot), float(point.dRel), float(point.yRel), float(point.vRel)
+      slot, dist, y_left, v_rel = int(point.id), float(point.dRel), float(point.yRel), float(point.vRel)
       v_obj = self.v_ego + v_rel
-      if not (_finite(dist, y_left, v_rel) and _RADAR_MIN_DIST < dist < _SANE_DIST and abs(y_left) < _SANE_OFFSET and
-              max(_RADAR_MIN_OBJ_SPEED, _RADAR_MIN_OBJ_SPEED_SHARE * self.v_ego) < v_obj < _SANE_SPEED):
+      if not (_finite(dist, y_left, v_rel) and _SIDE_MIN_DIST < dist < _SANE_DIST and abs(y_left) < _SANE_OFFSET and
+              max(_SIDE_MIN_OBJ_SPEED, _SIDE_MIN_OBJ_SPEED_SHARE * self.v_ego) < v_obj < _SANE_SPEED):
         continue
 
-      # The radar measures straight ahead of the car. Our path may curve, so measure from the path. Positive = right.
+      # Vehicle Watch measures from straight ahead of the car. Our path may curve, so measure from the path. Positive = right.
       offset = -y_left - float(np.interp(dist, path_x, path_y))
-      track = self.radar_tracks.setdefault(slot, RadarTrack())
+      track = self.side_tracks.setdefault(slot, SideTrack())
       track.update(dist, offset, dt)
 
-      if slot == self.event_slot and self.state in ACTIVE_STATES and abs(offset) <= _RADAR_IN_PATH_OFFSET:
+      if slot == self.event_slot and self.state in ACTIVE_STATES and abs(offset) <= _SIDE_IN_PATH_OFFSET:
         self.merged_in, self.merged_v = True, v_obj  # the vehicle we slowed for is in our lane now
 
-      if not _RADAR_IN_PATH_OFFSET < abs(offset) < _RADAR_MAX_OFFSET:
+      if not _SIDE_IN_PATH_OFFSET < abs(offset) < _SIDE_MAX_OFFSET:
         continue
       if not (self.both_sides or offset * MERGE_SIDE > 0.):
         continue
-      if track.frames < _FRAMES(_RADAR_CONFIRM_TIME):
+      if track.frames < _FRAMES(_SIDE_CONFIRM_TIME):
         continue
       beside += 1
       if dist > max_dist:
         continue
 
       closing = self.v_ego - v_obj  # how fast we catch up with it
-      converging = (abs(offset) < _RADAR_CONVERGE_MAX_OFFSET and dist < _RADAR_CONVERGE_MAX_DIST and
-                    v_obj < self.v_ego + _RADAR_CONVERGE_MAX_FASTER and
-                    _RADAR_CONVERGE_SPEED[0] < track.closing_speed < _RADAR_CONVERGE_SPEED[1] and
-                    track.moved_closer > _RADAR_CONVERGE_MOVE)
-      slow = closing > _RADAR_PASS_DELTA + _RADAR_SLOW_MIN_DELTA and dist / closing < _RADAR_SLOW_TTC
-      early = (not converging and dist < _RADAR_EARLY_MAX_DIST and v_obj < self.v_ego + _RADAR_CONVERGE_MAX_FASTER and
-               track.moved_closer_early > _RADAR_EARLY_MOVE and track.closing_speed > _RADAR_CONVERGE_SPEED[0] and
-               (abs(offset) - _RADAR_IN_PATH_OFFSET) / track.closing_speed < _RADAR_EARLY_TIME_TO_LANE)
+      # sideways speed toward our path from the direction alone (positive = coming our way); unchecked if not reported
+      lat_left = float(getattr(point, 'latSpeed', 0.))
+      bearing_ok = (not bearing_speeds) or (_finite(lat_left) and (1. if offset > 0. else -1.) * lat_left > _SIDE_BEARING_TOWARD)
+      converging = (abs(offset) < _SIDE_CONVERGE_MAX_OFFSET and dist < _SIDE_CONVERGE_MAX_DIST and
+                    v_obj < self.v_ego + _SIDE_CONVERGE_MAX_FASTER and
+                    _SIDE_CONVERGE_SPEED[0] < track.closing_speed < _SIDE_CONVERGE_SPEED[1] and
+                    track.moved_closer > _SIDE_CONVERGE_MOVE and bearing_ok)
+      slow = closing > _SIDE_PASS_DELTA + _SIDE_SLOW_MIN_DELTA and dist / closing < _SIDE_SLOW_TTC
+      early = (not converging and dist < _SIDE_EARLY_MAX_DIST and v_obj < self.v_ego + _SIDE_CONVERGE_MAX_FASTER and
+               track.moved_closer_early > _SIDE_EARLY_MOVE and track.closing_speed > _SIDE_CONVERGE_SPEED[0] and
+               (abs(offset) - _SIDE_IN_PATH_OFFSET) / track.closing_speed < _SIDE_EARLY_TIME_TO_LANE and bearing_ok)
       # The vehicle we are already slowing for: stay with it while it is still next to us and not backing out.
       follow = (not converging and slot == self.follow_slot and self.follow_frames > 0 and self.state in ACTIVE_STATES and
-                offset * self.follow_side > 0. and abs(offset) < _RADAR_FOLLOW_MAX_OFFSET and dist < _RADAR_CONVERGE_MAX_DIST and
-                v_obj < self.v_ego + _RADAR_FOLLOW_MAX_FASTER and track.closing_speed > -_RADAR_FOLLOW_MAX_AWAY)
+                offset * self.follow_side > 0. and abs(offset) < _SIDE_FOLLOW_MAX_OFFSET and dist < _SIDE_CONVERGE_MAX_DIST and
+                v_obj < self.v_ego + _SIDE_FOLLOW_MAX_FASTER and track.closing_speed > -_SIDE_FOLLOW_MAX_AWAY)
 
       # Turn signal seen on this vehicle. Sides: signal -1 = left, offset > 0 = it is on our right.
       seen = self.blinkers.get(slot)
       signal = seen[0] if seen is not None and abs(seen[1] - dist) < _BLINKER_MATCH_DIST else 0
       toward_us, away_from_us = signal * offset < 0., signal * offset > 0.
       blinker = (toward_us and not converging and not early and not follow and dist < _BLINKER_MAX_DIST and
-                 abs(offset) < _RADAR_CONVERGE_MAX_OFFSET and v_obj < self.v_ego + _RADAR_CONVERGE_MAX_FASTER and
-                 track.closing_speed > -_RADAR_FOLLOW_MAX_AWAY)
+                 abs(offset) < _SIDE_CONVERGE_MAX_OFFSET and v_obj < self.v_ego + _SIDE_CONVERGE_MAX_FASTER and
+                 track.closing_speed > -_SIDE_FOLLOW_MAX_AWAY)
       if away_from_us:
         slow = False  # it is signalling out of the way (an exit, or further over): no reason to hang back for it
 
@@ -696,12 +704,12 @@ class SmartCruiseControlMerge:
       side = 1. if offset > 0. else -1.
       lane_end_time = self._lane_end_time(dist, v_obj, side)
       lane_ending = (lane_end_time < float('inf') and not converging and not early and not follow and
-                     abs(offset) < _RADAR_CONVERGE_MAX_OFFSET and dist < _RADAR_CONVERGE_MAX_DIST and
+                     abs(offset) < _SIDE_CONVERGE_MAX_OFFSET and dist < _SIDE_CONVERGE_MAX_DIST and
                      v_obj < self.v_ego - _LANE_END_SLOWER)
 
       # Pass or wait: how long until we are clear in front of it, against how long until it arrives in our lane.
       time_to_pass = self._time_to_pass(dist, closing)
-      time_to_lane = ((abs(offset) - _RADAR_IN_PATH_OFFSET) / track.closing_speed if track.closing_speed > 0.05 else float('inf'))
+      time_to_lane = ((abs(offset) - _SIDE_IN_PATH_OFFSET) / track.closing_speed if track.closing_speed > 0.05 else float('inf'))
       if converging:
         time_it_needs, pass_limit = time_to_lane, _PASS_MOVING_IN_MAX_TIME
       elif early:
@@ -731,18 +739,18 @@ class SmartCruiseControlMerge:
         self.ready_frames = _FRAMES(_READY_HOLD_TIME)
 
       if (dist < _READY_MAX_DIST and v_obj < self.v_ego - _READY_MIN_SLOWER and track.moved_closer_early > _READY_MOVE and
-          track.closing_speed > _RADAR_CONVERGE_SPEED[0] and not can_pass):
+          track.closing_speed > _SIDE_CONVERGE_SPEED[0] and not can_pass):
         self.ready_frames = _FRAMES(_READY_HOLD_TIME)
 
       if closing > _EXIT_PEEL_MIN_SLOWER:
         slow_line[1. if offset > 0. else -1.].append((dist, abs(offset)))
 
       if converging or slow or follow or early or blinker or lane_ending:
-        trigger = (TRIGGER_RADAR_CONVERGING if converging else TRIGGER_RADAR_FOLLOW if follow else
-                   TRIGGER_RADAR_EARLY if early else TRIGGER_LANE_ENDING if lane_ending else
-                   TRIGGER_BLINKER if blinker else TRIGGER_RADAR_SLOW)
+        trigger = (TRIGGER_SIDE_CONVERGING if converging else TRIGGER_SIDE_FOLLOW if follow else
+                   TRIGGER_SIDE_EARLY if early else TRIGGER_LANE_ENDING if lane_ending else
+                   TRIGGER_BLINKER if blinker else TRIGGER_SIDE_SLOW)
         candidate = MergeCandidate(dist, offset, track.closing_speed, v_obj, trigger, slot, fits_ahead)
-        if trigger == TRIGGER_RADAR_SLOW:
+        if trigger == TRIGGER_SIDE_SLOW:
           slow_candidates.append(candidate)  # decided below, once the whole line has been seen
           continue
         wanted = candidate.wanted_speed(self.v_ego)
@@ -756,18 +764,18 @@ class SmartCruiseControlMerge:
       if wanted < best_wanted:
         best, best_wanted = candidate, wanted
 
-    self.radar_tracks = {slot: track for slot, track in self.radar_tracks.items() if track.updated}
-    self.radar_objects = min(beside, 255)
+    self.side_tracks = {slot: track for slot, track in self.side_tracks.items() if track.updated}
+    self.side_objects = min(beside, 255)
 
     # Remember which vehicle is moving in. Only a real sideways move starts or renews the follow-through.
     self.follow_frames = max(0, self.follow_frames - 1)
-    if best is not None and best.trigger == TRIGGER_RADAR_CONVERGING:
+    if best is not None and best.trigger == TRIGGER_SIDE_CONVERGING:
       self.follow_slot = best.slot
       self.follow_side = 1. if best.offset > 0. else -1.
-      self.follow_frames = _FRAMES(_RADAR_FOLLOW_TIME)
-    track = self.radar_tracks.get(self.follow_slot)
-    if self.follow_frames == 0 or track is None or track.frames < _FRAMES(_RADAR_CONFIRM_TIME):
-      # Time is up, the radar lost it, or the slot now holds a different object.
+      self.follow_frames = _FRAMES(_SIDE_FOLLOW_TIME)
+    track = self.side_tracks.get(self.follow_slot)
+    if self.follow_frames == 0 or track is None or track.frames < _FRAMES(_SIDE_CONFIRM_TIME):
+      # Time is up, Vehicle Watch lost it, or the id now belongs to a different vehicle.
       self.follow_slot = -1
       self.follow_frames = 0
     return best
@@ -795,18 +803,18 @@ class SmartCruiseControlMerge:
 
     if watching and dt > 0.:
       camera = self._find_candidate(md, dt)
-      radar = self._find_radar_candidate(sm, md, dt)
-      self.radar_seen_frames = max(0, self.radar_seen_frames - 1)
-      if camera is not None and (self.radar_seen_frames > 0 or camera.dist < _CAMERA_MIN_DIST or
+      side = self._find_side_candidate(sm, md, dt)
+      self.side_seen_frames = max(0, self.side_seen_frames - 1)
+      if camera is not None and (self.side_seen_frames > 0 or camera.dist < _CAMERA_MIN_DIST or
                                  camera.v_lead < _CAMERA_MIN_SPEED_SHARE * self.v_ego):
-        # The radar is the better judge of other vehicles, so with it working the camera's guesses are not used.
+        # Vehicle Watch is the better judge of vehicles beside us, so with it working the model's lead guesses are not used.
         # Without it, a "vehicle" a few metres ahead or nearly standing still on a highway is not a merging car.
         camera = None
       # Whichever asks for the lower speed wins.
-      if camera is not None and radar is not None:
-        self.candidate = camera if camera.wanted_speed(self.v_ego) <= radar.wanted_speed(self.v_ego) else radar
+      if camera is not None and side is not None:
+        self.candidate = camera if camera.wanted_speed(self.v_ego) <= side.wanted_speed(self.v_ego) else side
       else:
-        self.candidate = camera if camera is not None else radar
+        self.candidate = camera if camera is not None else side
     else:
       if not watching:
         self._reset_tracking()
@@ -938,7 +946,7 @@ class SmartCruiseControlMerge:
       wanted = self.candidate.wanted_speed(self.v_ego)
       self.event_v_lead = self.candidate.v_lead
       self.event_slot = self.candidate.slot
-      self.event_make_room = self.candidate.trigger not in (TRIGGER_RADAR_SLOW, TRIGGER_RADAR_EARLY, TRIGGER_BLINKER)
+      self.event_make_room = self.candidate.trigger not in (TRIGGER_SIDE_SLOW, TRIGGER_SIDE_EARLY, TRIGGER_BLINKER)
       # Lowest speed we may ask for: the configured drop below where we started, and never under the absolute floor.
       floor = max(self.v_ref - self.max_drop, MIN_V_TARGET)
       ceiling = self.v_cruise_setpoint
@@ -1023,10 +1031,10 @@ class SmartCruiseControlMerge:
     c = self.candidate
     # Near our lane already, or still further out but coming across fast (2026-11-26 afternoon, 12:09: a 47 mph car
     # 36 m ahead and 7.7 m to the right, crossing at 1.7 m/s while we did 67. No warning then; the driver braked hard).
-    if (self.state == MergeState.slowing and c is not None and c.trigger != TRIGGER_RADAR_SLOW and
+    if (self.state == MergeState.slowing and c is not None and c.trigger != TRIGGER_SIDE_SLOW and
         _finite(c.dist, c.v_lead, c.offset, c.closing_speed, self.v_ego) and
         (abs(c.offset) < _BRAKE_WARN_MAX_OFFSET or
-         (c.closing_speed > _BRAKE_WARN_CROSSING_SPEED and abs(c.offset) < _RADAR_MAX_OFFSET))):
+         (c.closing_speed > _BRAKE_WARN_CROSSING_SPEED and abs(c.offset) < _SIDE_MAX_OFFSET))):
       closing = self.v_ego - c.v_lead
       room = max(c.dist - _BRAKE_WARN_HEADWAY * self.v_ego, 2.)
       if closing > _BRAKE_WARN_MIN_CLOSING and closing ** 2 / (2. * room) > _BRAKE_WARN_DECEL:

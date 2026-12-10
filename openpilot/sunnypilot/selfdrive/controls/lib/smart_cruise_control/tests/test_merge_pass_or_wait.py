@@ -6,10 +6,10 @@ from openpilot.common.realtime import DT_MDL
 
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.merge_controller import MergeState, TRIGGER_BLINKER, TRIGGER_LANE_ENDING, \
-  TRIGGER_RADAR_CONVERGING, TRIGGER_RADAR_EARLY, TRIGGER_RADAR_FOLLOW
+  TRIGGER_SIDE_CONVERGING, TRIGGER_SIDE_EARLY, TRIGGER_SIDE_FOLLOW
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_blinker import TestMergeBlinker as Base, V_EGO, LEFT
 
-MOVING_IN = {TRIGGER_RADAR_CONVERGING, TRIGGER_RADAR_EARLY, TRIGGER_RADAR_FOLLOW}
+MOVING_IN = {TRIGGER_SIDE_CONVERGING, TRIGGER_SIDE_EARLY, TRIGGER_SIDE_FOLLOW}
 
 
 class TestPassOrWait(Base):
@@ -55,12 +55,13 @@ class TestPassOrWait(Base):
       assert not self.triggers and self.scc.output_v_target == V_CRUISE_UNSET and not self.scc.ready, dist
 
   def test_car_moving_in_ahead_with_room_but_slower_gets_matched(self):
-    self.drive(3., dist=60., right=3.8, v_obj=V_EGO - 3., lat_speed=0.7)
+    # Camera only acts on moves within 40 m, which at 70 mph is closer than 'room ahead', so a little gap is opened too
+    self.drive(3., dist=38., right=3.8, v_obj=V_EGO - 3., lat_speed=0.7)
     assert self.triggers & MOVING_IN
-    np.testing.assert_allclose(self.lowest, V_EGO - 3., atol=0.3)   # its speed, no lower
+    assert V_EGO - 3. - 3.5 <= self.lowest <= V_EGO - 3. + 0.3   # about its speed, at most a few m/s under it
 
-  def test_radar_ghosts_beside_the_lane_do_nothing(self):
-    # recorded 2026-11-26 16:02: a wall the radar reports as objects doing 2 to 20 mph, 6 to 16 m ahead, drifting our way
+  def test_side_ghosts_beside_the_lane_do_nothing(self):
+    # recorded 2026-11-26 16:02: a wall Vehicle Watch reports as objects doing 2 to 20 mph, 6 to 16 m ahead, drifting our way
     for v_ghost in (1., 4.5, 7., 9.):
       self.setup_method()
       self.drive(3., dist=14., right=8.1, v_obj=v_ghost, lat_speed=0.5, v_ego=29., v_cruise=31.3)
@@ -94,17 +95,6 @@ class TestPassOrWait(Base):
     assert self.triggers & MOVING_IN
     assert self.lowest < V_EGO - 4. - 0.5        # below its speed, so the gap opens
 
-  def test_slow_car_drifting_in_from_two_lanes_over_while_we_fly_by_is_passed(self):
-    # the on-ramp car of 2026-11-25 34:51: 24 m ahead, 21 mph slower, 7.8 m to the right and coming across fast
-    self.drive(1.4, dist=32., right=9.0, v_obj=V_EGO - 9.4, lat_speed=2.5)   # it is still more than a lane away
-    assert not self.triggers and self.scc.passes > 0
-
-  def test_same_car_but_only_a_little_slower_is_waited_for(self):
-    self.drive(1.4, dist=32., right=9.0, v_obj=V_EGO - 2., lat_speed=2.5)
-    assert self.triggers & MOVING_IN and self.scc.passes == 0
-
-  # ----- a vehicle beside us -----
-
   def test_car_beside_us_coming_off_a_ramp_into_the_next_lane_is_not_slowed_for(self):
     # recorded 2026-11-26 afternoon 08:12: tail 11 m ahead of our nose, 6 mph slower, from 7.8 m out to 3.2 m (the next lane)
     dist, right = 11., 7.8
@@ -125,13 +115,13 @@ class TestPassOrWait(Base):
 
   def merge_in(self, v_obj, dist=30., seconds=9., others=()):
     """A car moves from the next lane into ours and stays. Returns [(time, state, asked speed, its offset)]."""
-    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_radar, make_model, make_car_state
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_vehicles, make_model, make_car_state
     cs, right, log = make_car_state(False, V_EGO), 3.8, []
     for i in range(int(seconds / DT_MDL)):
       if i > 30:
         right = max(0.2, right - 0.7 * DT_MDL)
       pts = [(5, dist, right, v_obj, V_EGO)] + [(s, d, r, v, V_EGO) for s, d, r, v in others]
-      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar(pts)}, True, False, V_EGO, 0., V_EGO + 4.)
+      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles(pts)}, True, False, V_EGO, 0., V_EGO + 4.)
       log.append((i * DT_MDL, self.scc.state, self.scc.output_v_target, right))
       dist = max(6., dist + (v_obj - V_EGO) * DT_MDL)
     return log
@@ -155,38 +145,28 @@ class TestPassOrWait(Base):
 
   def test_another_car_in_our_lane_does_not_end_the_slowdown(self):
     # a lead that has been in front of us all along must not be mistaken for the car that is moving in
-    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_radar, make_model, make_car_state
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_vehicles, make_model, make_car_state
     lead = [(9, 60., 0.1, V_EGO)]
     log = self.merge_in(V_EGO - 3., seconds=3.2, others=lead)
     assert log[-1][1] == MergeState.slowing and log[-1][3] > 1.3
-    # the radar drops the merging car for a moment and only the lead is left: still not "it is in front now"
+    # Vehicle Watch drops the merging car for a moment and only the lead is left: still not "it is in front now"
     cs = make_car_state(False, V_EGO)
     for _ in range(6):
-      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar([(9, 60., 0.1, V_EGO, V_EGO)])}, True, False, V_EGO, 0., V_EGO + 4.)
+      far_ahead = make_vehicles([(9, 60., 0.1, V_EGO, V_EGO)])
+      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': far_ahead}, True, False, V_EGO, 0., V_EGO + 4.)
       assert self.scc.state == MergeState.slowing
 
   def test_a_car_that_just_vanishes_still_gets_the_longer_hold(self):
     self.drive(2.2, dist=30., right=3.8, v_obj=V_EGO - 3., lat_speed=0.7)
     assert self.scc.state == MergeState.slowing
-    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_radar, make_model, make_car_state
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_vehicles, make_model, make_car_state
     cs, held = make_car_state(False, V_EGO), 0
     for _ in range(int(6. / DT_MDL)):
-      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar([])}, True, False, V_EGO, 0., V_EGO)
+      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([])}, True, False, V_EGO, 0., V_EGO)
       held += self.scc.state == MergeState.holding
     assert 2.8 / DT_MDL <= held <= 3.2 / DT_MDL
 
   # ----- brake warning -----
-
-  def test_brake_warning_for_a_slow_car_crossing_fast_from_two_lanes_out(self):
-    # recorded 2026-11-26 afternoon 12:09: 47 mph car 43 m ahead, 8.9 m right, crossing at 1.7 m/s while we did 67 mph
-    dist, right, warned_at = 43., 8.4, None
-    for i in range(30):
-      dist = self.drive(0.1, dist=dist, right=right, v_obj=V_EGO - 9., v_cruise=V_EGO + 1.)
-      right -= 0.17
-      if self.scc.brake_warning and warned_at is None:
-        warned_at = (i + 1) * 0.1
-        assert right > 4.2                       # still outside the old 4 m limit when the warning comes
-    assert warned_at is not None
 
   def test_no_brake_warning_for_a_car_crossing_fast_far_ahead_at_our_speed(self):
     dist, right = 70., 8.4

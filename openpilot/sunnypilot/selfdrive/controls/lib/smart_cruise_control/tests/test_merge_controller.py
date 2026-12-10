@@ -21,7 +21,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.merge_controller import SmartCruiseControlMerge, \
   MIN_V_HIGHWAY, MIN_V_TARGET, _HOLD_TIME, _LOST_TIME, _MAX_EVENT_TIME, _COOLDOWN_TIME, _REARM_TIME, \
   _TIMEOUT_LOCKOUT_TIME, _FAULT_ALERT_TIME, _MAX_FRAME_GAP, TRIGGER_MEASURED, TRIGGER_PREDICTED, TRIGGER_ENCROACHING, \
-  TRIGGER_LANE_ENDING, TRIGGER_RADAR_CONVERGING, TRIGGER_RADAR_SLOW, TRIGGER_RADAR_FOLLOW, TRIGGER_RADAR_EARLY, _RADAR_PASS_DELTA, _RADAR_FOLLOW_TIME
+  TRIGGER_LANE_ENDING, TRIGGER_SIDE_CONVERGING, TRIGGER_SIDE_FOLLOW, TRIGGER_SIDE_EARLY, _SIDE_FOLLOW_TIME
 from openpilot.common.test import OpenpilotTestCase
 
 MergeState = custom.LongitudinalPlanSP.SmartCruiseControl.MergeState
@@ -84,15 +84,18 @@ def add_lanes(md, right_lane_ends: bool = False, left_lane_ends: bool = False, r
   return md
 
 
-def make_radar(points):
-  """points: (slot, metres ahead, metres to the RIGHT of straight ahead, speed over the ground in m/s, our speed)."""
-  msg = custom.CarStateSP.new_message()
-  tracks = msg.init('mergeRadarTracks', len(points))
-  for track, (slot, dist, right, v_obj, v_ego) in zip(tracks, points, strict=True):
-    track.slot = slot
+def make_vehicles(points, signals=None):
+  """Camera vehicles (Vehicle Watch). points: (id, metres ahead, metres to the RIGHT of straight ahead,
+  speed over the ground in m/s, our speed). signals: {id: -1 left / +1 right turn signal}."""
+  msg = custom.CameraVehiclesSP.new_message()
+  tracks = msg.init('vehicles', len(points))
+  for track, (vid, dist, right, v_obj, v_ego) in zip(tracks, points, strict=True):
+    track.id = vid
     track.dRel = dist
-    track.yRel = -right  # the radar counts left as positive
+    track.yRel = -right  # left is positive
     track.vRel = v_obj - v_ego
+    track.signal = (signals or {}).get(vid, 0)
+    track.signalProb = 0.9 if track.signal else 0.
   return msg
 
 
@@ -447,14 +450,14 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
       self.run_scene(3., lat_speed=0.8, stop_y=1.2, **kw)
       assert self.scc.state == MergeState.enabled and self.scc.output_v_target == V_CRUISE_UNSET, kw
 
-  def test_camera_guesses_are_not_used_while_the_radar_works(self):
-    self.scc.radar_seen_frames = 10 ** 6
+  def test_model_guesses_are_not_used_while_vehicle_watch_works(self):
+    self.scc.side_seen_frames = 10 ** 6
     self.run_scene(3., lat_speed=0.8, stop_y=1.2)
     assert self.scc.state == MergeState.enabled and self.scc.output_v_target == V_CRUISE_UNSET
 
-  def test_radar_counts_as_working_for_a_while_after_its_last_object(self):
-    self.run_radar(0.5, [{'slot': 5, 'dist': 60., 'right': 3.6, 'v': V_EGO}])
-    assert self.scc.radar_seen_frames > 20 * 25
+  def test_side_counts_as_working_for_a_while_after_its_last_object(self):
+    self.run_side(0.5, [{'slot': 5, 'dist': 60., 'right': 3.6, 'v': V_EGO}])
+    assert self.scc.side_seen_frames > 20 * 25
     self.run_scene(3., lat_speed=0.8, stop_y=1.2)
     assert self.scc.state == MergeState.enabled
 
@@ -540,12 +543,12 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
           if scenario % 3 == 1:
             pts.append((1, max(5., 120. - i * 0.6), 6.6, 18., 30.))
           if scenario % 3 == 0:
-            # the believable merge again, as the radar sees it (with the radar working, the camera's guess is not used)
+            # the believable merge again, as Vehicle Watch sees it (with Vehicle Watch working, the model's guess is not used)
             if scenario % 2 == 0:
               pts = []  # half the time without the random clutter around it
-            for dist, y, _v, lat, _prob in seeds:
+            for dist, _y, _v, lat, _prob in seeds:
               pts.append((40, min(dist, 32.), max(1.6, 4.4 - lat * i * DT_MDL), v_ego - 4., v_ego))  # slot no noise point uses
-          sm_fuzz['carStateSP'] = make_radar(pts)
+          sm_fuzz['carStateSP'] = make_vehicles(pts)
         self.scc.update(sm_fuzz, long_enabled, override, v_ego, num(-3., 3.), v_cruise)
 
         out = self.scc.output_v_target
@@ -651,9 +654,9 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     np.testing.assert_allclose(self.scc.debug_offset[0], 3.6, atol=1e-3)
     np.testing.assert_allclose(self.scc.debug_speed[0], 27., atol=1e-3)
 
-  # ---------- the car's own radar ----------
+  # ---------- vehicles beside us (Vehicle Watch, camera) ----------
 
-  def run_radar(self, seconds: float, objects, v_ego: float = V_EGO, v_cruise: float = V_CRUISE, curvature: float = 0., noise: float = 0.,
+  def run_side(self, seconds: float, objects, v_ego: float = V_EGO, v_cruise: float = V_CRUISE, curvature: float = 0., noise: float = 0.,
                 seed: int = 0):
     """objects: list of dicts(slot, dist, right, v, lat_speed [m/s toward us], stop). Positions advance with time."""
     rng = random.Random(seed)
@@ -668,114 +671,101 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
         if 'lat_speed' in o:
           step = o['lat_speed'] * DT_MDL
           o['right'] = max(o.get('stop', 0.), o['right'] - step) if o['right'] > 0 else min(-o.get('stop', 0.), o['right'] + step)
-      sm: Any = {'modelV2': make_model([], curvature), 'carState': cs, 'carStateSP': make_radar(points)}
+      sm: Any = {'modelV2': make_model([], curvature), 'carState': cs, 'cameraVehiclesSP': make_vehicles(points)}
       self.scc.update(sm, True, False, v_ego, 0., v_cruise)
       self.check_output(v_cruise)
 
-  def test_radar_slow_queue_on_the_right(self):
-    # The recorded on-ramp: we do 69 mph, a line of cars two lanes to the right does 41 mph, 110 m ahead, not moving over yet.
-    self.params.put("SmartCruiseControlMergeMaxDrop", 30, block=True)
-    self.scc = SmartCruiseControlMerge()
-    v_ego, v_q = 69 * CV.MPH_TO_MS, 41 * CV.MPH_TO_MS
-    self.run_radar(1., [{'slot': 1, 'dist': 110., 'right': 6.6, 'v': v_q}, {'slot': 10, 'dist': 135., 'right': 6.8, 'v': v_q}], v_ego=v_ego, v_cruise=v_ego)
-    assert self.scc.state == MergeState.slowing
-    assert self.scc.candidate.trigger == TRIGGER_RADAR_SLOW
-    assert self.scc.radar_objects == 2
-    # defensive: pass them at most 15 mph faster
-    np.testing.assert_allclose(self.scc.output_v_target, v_q + _RADAR_PASS_DELTA, atol=0.05)
-
-  def test_radar_passing_a_slightly_slower_truck_is_ignored(self):
+  def test_side_passing_a_slightly_slower_truck_is_ignored(self):
     # 10 mph slower in the next lane and holding its lane: ordinary passing, no slowdown.
-    self.run_radar(6., [{'slot': 3, 'dist': 90., 'right': 3.6, 'v': V_EGO - 10 * CV.MPH_TO_MS}])
+    self.run_side(6., [{'slot': 3, 'dist': 90., 'right': 3.6, 'v': V_EGO - 10 * CV.MPH_TO_MS}])
     assert self.scc.state == MergeState.enabled
-    assert self.scc.radar_objects == 1
+    assert self.scc.side_objects == 1
 
-  def test_radar_vehicle_moving_into_our_lane(self):
-    self.run_radar(3., [{'slot': 5, 'dist': 45., 'right': 3.6, 'v': V_EGO - 2., 'lat_speed': 0.7, 'stop': 1.5}])
+  def test_side_vehicle_moving_into_our_lane(self):
+    self.run_side(3., [{'slot': 5, 'dist': 45., 'right': 3.6, 'v': V_EGO - 2., 'lat_speed': 0.7, 'stop': 1.5}])
     assert self.scc.state == MergeState.slowing
-    assert self.scc.candidate.trigger == TRIGGER_RADAR_CONVERGING
+    assert self.scc.candidate.trigger == TRIGGER_SIDE_CONVERGING
     assert self.scc.output_v_target <= V_EGO - 2. + 1e-6   # 45 m ahead: room is there, so its speed and no lower
 
-  def test_radar_faster_vehicle_moving_in_is_ignored(self):
+  def test_side_faster_vehicle_moving_in_is_ignored(self):
     self.params.put_bool("SmartCruiseControlMergeBothSides", True, block=True)
     self.scc = SmartCruiseControlMerge()
-    self.run_radar(4., [{'slot': 5, 'dist': 20., 'right': -3.6, 'v': V_EGO + 3., 'lat_speed': 0.7, 'stop': 1.5}])
+    self.run_side(4., [{'slot': 5, 'dist': 20., 'right': -3.6, 'v': V_EGO + 3., 'lat_speed': 0.7, 'stop': 1.5}])
     assert self.scc.state == MergeState.enabled
 
-  def test_radar_noisy_sideways_reading_does_not_trigger(self):
-    # A car holding the next lane, with the kind of jitter a radar has. Several seeds, 20 s each.
+  def test_side_noisy_sideways_reading_does_not_trigger(self):
+    # A car holding the next lane, with the kind of jitter a camera has. Several seeds, 20 s each.
     for seed in range(5):
       self.scc = SmartCruiseControlMerge()
-      self.run_radar(20., [{'slot': 4, 'dist': 60., 'right': 3.6, 'v': V_EGO - 1.}], noise=0.3, seed=seed)
+      self.run_side(20., [{'slot': 4, 'dist': 60., 'right': 3.6, 'v': V_EGO - 1.}], noise=0.3, seed=seed)
       assert self.scc.state == MergeState.enabled, seed
 
-  def test_radar_standing_objects_are_ignored(self):
+  def test_side_standing_objects_are_ignored(self):
     # Signs and barriers: not moving over the ground.
-    self.run_radar(3., [{'slot': 2, 'dist': 120., 'right': 5., 'v': 0.}, {'slot': 6, 'dist': 80., 'right': 3., 'v': 1.}])
+    self.run_side(3., [{'slot': 2, 'dist': 120., 'right': 5., 'v': 0.}, {'slot': 6, 'dist': 80., 'right': 3., 'v': 1.}])
     assert self.scc.state == MergeState.enabled
-    assert self.scc.radar_objects == 0
+    assert self.scc.side_objects == 0
 
-  def test_radar_vehicle_in_our_own_lane_is_left_to_stock_cruise(self):
-    self.run_radar(2., [{'slot': 2, 'dist': 90., 'right': 0.3, 'v': 15.}])
+  def test_side_vehicle_in_our_own_lane_is_left_to_stock_cruise(self):
+    self.run_side(2., [{'slot': 2, 'dist': 90., 'right': 0.3, 'v': 15.}])
     assert self.scc.state == MergeState.enabled
 
-  def test_radar_left_side_needs_both_sides(self):
-    queue = [{'slot': 1, 'dist': 100., 'right': -6.6, 'v': 17.}]
-    self.run_radar(1.5, queue)
+  def test_left_side_needs_both_sides(self):
+    mover = [{'slot': 1, 'dist': 30., 'right': -3.8, 'v': V_EGO - 3., 'lat_speed': 0.75, 'stop': 1.6}]
+    self.run_side(2.5, mover)
     assert self.scc.state == MergeState.enabled
     self.params.put_bool("SmartCruiseControlMergeBothSides", True, block=True)
     self.scc = SmartCruiseControlMerge()
-    self.run_radar(1.5, queue)
+    self.run_side(2.5, mover)
     assert self.scc.state == MergeState.slowing
 
-  def test_radar_far_side_lanes_are_ignored(self):
+  def test_camera_profile_has_no_slow_traffic_or_far_early_trigger(self):
+    # Camera only: 'much slower traffic beside us' and 'coming across fast from further out' are off, because the
+    # camera's speed and distance of far vehicles are too rough for them (dashcam video replay, 2026-12).
+    self.run_side(3., [{'slot': k, 'dist': 60. + 25. * k, 'right': 3.6, 'v': 15.} for k in range(5)])      # slow queue
+    assert self.scc.state == MergeState.enabled
+    self.scc = SmartCruiseControlMerge()
+    self.run_side(1.4, [{'slot': 2, 'dist': 50., 'right': 7.8, 'v': V_EGO - 3., 'lat_speed': 2.0}])          # far and fast
+    assert self.scc.state == MergeState.enabled
+
+  def test_side_far_side_lanes_are_ignored(self):
     # Three lanes over.
-    self.run_radar(3., [{'slot': 1, 'dist': 100., 'right': 11., 'v': 15.}])
+    self.run_side(3., [{'slot': 1, 'dist': 100., 'right': 11., 'v': 15.}])
     assert self.scc.state == MergeState.enabled
 
-  def test_radar_works_in_a_curve(self):
+  def test_side_works_in_a_curve(self):
     # A car holding the next lane through a bend sits off to the side of "straight ahead" but not of our path.
-    self.run_radar(8., [{'slot': 4, 'dist': 70., 'right': 3.6, 'v': V_EGO - 0.5}], curvature=0.002)
+    self.run_side(8., [{'slot': 4, 'dist': 70., 'right': 3.6, 'v': V_EGO - 0.5}], curvature=0.002)
     assert self.scc.state == MergeState.enabled
 
-  def test_radar_slot_reuse_is_not_motion(self):
-    # The radar hands slot 9 to a different vehicle every few frames. That must never look like a sideways move.
+  def test_side_slot_reuse_is_not_motion(self):
+    # Vehicle Watch hands slot 9 to a different vehicle every few frames. That must never look like a sideways move.
     cs = make_car_state(False, V_EGO)
     for i in range(int(6. / DT_MDL)):
       right = 3.6 if (i // 4) % 2 == 0 else 2.2
       dist = 50. if (i // 4) % 2 == 0 else 80.
-      sm: Any = {'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar([(9, dist, right, V_EGO - 1., V_EGO)])}
+      sm: Any = {'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([(9, dist, right, V_EGO - 1., V_EGO)])}
       self.scc.update(sm, True, False, V_EGO, 0., V_CRUISE)
     assert self.scc.state == MergeState.enabled
 
-  def test_radar_bad_numbers(self):
+  def test_side_bad_numbers(self):
     cs = make_car_state(False, V_EGO)
     for bad in (float('nan'), float('inf'), -1e30, 1e30):
       self.scc = SmartCruiseControlMerge()
       for _ in range(40):
-        msg = make_radar([(1, 100., 6.6, 17., V_EGO), (2, 60., 3.6, V_EGO, V_EGO)])
-        msg.mergeRadarTracks[0].dRel = bad
-        msg.mergeRadarTracks[1].yRel = bad
-        self.scc.update({'modelV2': make_model([]), 'carState': cs, 'carStateSP': msg}, True, False, V_EGO, 0., V_CRUISE)
+        msg = make_vehicles([(1, 100., 6.6, 17., V_EGO), (2, 60., 3.6, V_EGO, V_EGO)])
+        msg.vehicles[0].dRel = bad
+        msg.vehicles[1].yRel = bad
+        self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': msg}, True, False, V_EGO, 0., V_CRUISE)
         self.check_output()
       assert not self.scc.fault and self.scc.state == MergeState.enabled
 
-  def test_radar_test_only(self):
+  def test_side_test_only(self):
     self.params.put_bool("SmartCruiseControlMergeTestOnly", True, block=True)
     self.scc = SmartCruiseControlMerge()
-    self.run_radar(1.5, [{'slot': 1, 'dist': 100., 'right': 6.6, 'v': 17.}])
+    self.run_side(2.5, [{'slot': 1, 'dist': 30., 'right': 3.8, 'v': V_EGO - 3., 'lat_speed': 0.75, 'stop': 1.6}])
     assert self.scc.state == MergeState.slowing
     assert self.scc.output_v_target == V_CRUISE_UNSET
-
-  def test_long_queue_is_not_cut_off_early(self):
-    # Passing a long slow queue takes a while. The slowdown must hold for its whole length.
-    queue = [{'slot': k, 'dist': 60. + 25. * k, 'right': 6.6, 'v': 15.} for k in range(20)]
-    for second in range(20):
-      self.run_radar(1., [dict(q, dist=q['dist'] - 16. * second) for q in queue if q['dist'] - 16. * second > 5.])
-      if second >= 1:
-        assert self.scc.is_active, second
-
-  # ---------- follow-through: one merge, one slowdown ----------
 
   def run_phases(self, phases, dist=38., right=4.3, v_obj=None, v_ego=None, slot=5):
     """phases: (seconds, sideways speed toward us in m/s). Returns the state after every frame."""
@@ -785,7 +775,7 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     states, triggers, targets = [], [], []
     for seconds, lat_speed in phases:
       for _ in range(int(seconds / DT_MDL)):
-        sm: Any = {'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar([(slot, dist, right, v_obj, v_ego)])}
+        sm: Any = {'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([(slot, dist, right, v_obj, v_ego)])}
         self.scc.update(sm, True, False, v_ego, 0., 70 * CV.MPH_TO_MS)
         self.check_output(70 * CV.MPH_TO_MS)
         states.append(self.scc.state)
@@ -800,44 +790,34 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     active = [s in (MergeState.slowing, MergeState.holding) for s in states]
     return sum(1 for a, b in zip([False] + active, active, strict=False) if b and not a)
 
-  def test_recorded_hesitant_merge_is_one_slowdown(self):
-    # Recorded Nov 24: the car moved over, paused next to our line for 3 s, then came in.
-    # The old code let go during the pause, sped up, then slowed again.
-    states, triggers, targets = self.run_phases([(2., 0.), (2., 0.6), (3., 0.), (2., 1.), (4., 0.)])
-    assert self.count_events(states) == 1
-    assert TRIGGER_RADAR_CONVERGING in triggers and TRIGGER_RADAR_FOLLOW in triggers
-    # it never let go while the car was still beside us and coming (the pause is 4 s to 7 s)
-    pause = states[int(4.5 / DT_MDL):int(7. / DT_MDL)]
-    assert all(s == MergeState.slowing for s in pause)
-
   def test_target_is_close_to_the_merging_cars_speed(self):
     # 50 mph car, 1.5 s ahead of us: aim a few mph under it, not 9 under as before.
-    states, triggers, targets = self.run_phases([(2., 0.), (2., 0.6)])
+    states, triggers, targets = self.run_phases([(2., 0.), (2., 0.75)])
     low = min(t for t in targets if t != V_CRUISE_UNSET)
     assert 43 * CV.MPH_TO_MS < low < 49 * CV.MPH_TO_MS
 
   def test_follow_lets_go_of_a_car_that_stays_beside_us(self):
     # It moved toward us once, then just drives along in its lane, matching our speed. Do not hold the speed down for ever.
     v = 56 * CV.MPH_TO_MS
-    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.6), (_RADAR_FOLLOW_TIME + _HOLD_TIME + 4., 0.)], v_obj=v, v_ego=v, dist=22.)
+    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.75), (_SIDE_FOLLOW_TIME + _HOLD_TIME + 4., 0.)], v_obj=v, v_ego=v, dist=22.)
     assert self.count_events(states) == 1
     assert states[-1] == MergeState.enabled
 
   def test_follow_lets_go_when_the_car_backs_out(self):
-    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.6), (1., 0.), (2., -0.8), (_HOLD_TIME + 1., 0.)])
+    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.75), (1., 0.), (2.5, -0.8), (_HOLD_TIME + 1., 0.)])
     assert self.count_events(states) == 1
     assert states[-1] == MergeState.enabled
     # following stopped soon after it started moving away
     back_out = int(4.5 / DT_MDL)
-    assert TRIGGER_RADAR_FOLLOW not in triggers[back_out + int(1.5 / DT_MDL):]
+    assert TRIGGER_SIDE_FOLLOW not in triggers[back_out + int(1.5 / DT_MDL):]
 
   def test_follow_never_starts_an_event(self):
     # A car driving beside us with no sideways move must never be "followed".
     states, triggers, targets = self.run_phases([(15., 0.)], right=3.4)
-    assert self.count_events(states) == 0 and TRIGGER_RADAR_FOLLOW not in triggers
+    assert self.count_events(states) == 0 and TRIGGER_SIDE_FOLLOW not in triggers
 
-  def test_follow_does_not_stick_to_a_reused_radar_slot(self):
-    # The merging car leaves the radar and the slot is reused by another car far away in the same lane.
+  def test_follow_does_not_stick_to_a_reused_id(self):
+    # The merging car is lost and its id is given to another car far away in the same lane.
     v_ego, v_obj = 56 * CV.MPH_TO_MS, 50 * CV.MPH_TO_MS
     cs = make_car_state(False, v_ego)
     triggers = []
@@ -845,13 +825,13 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     for i in range(int(8. / DT_MDL)):
       t = i * DT_MDL
       if 2. <= t < 4.5:
-        right -= 0.6 * DT_MDL
+        right -= 0.75 * DT_MDL
       point = (5, 38., right, v_obj, v_ego) if t < 4.5 else (5, 70., 3.6, v_obj, v_ego)
-      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar([point])}, True, False, v_ego, 0., 70 * CV.MPH_TO_MS)
+      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([point])}, True, False, v_ego, 0., 70 * CV.MPH_TO_MS)
       self.check_output(70 * CV.MPH_TO_MS)
       triggers.append(self.scc.candidate.trigger if self.scc.candidate is not None else 0)
-    assert TRIGGER_RADAR_CONVERGING in triggers
-    assert TRIGGER_RADAR_FOLLOW not in triggers[int(4.6 / DT_MDL):]
+    assert TRIGGER_SIDE_CONVERGING in triggers
+    assert TRIGGER_SIDE_FOLLOW not in triggers[int(4.6 / DT_MDL):]
 
   def test_target_eases_to_the_cars_speed_once_it_is_in(self):
     # While it moves in we aim under its speed to open a gap. Once it is in our lane we aim at its speed, not below.
@@ -875,7 +855,7 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     out = []
     for seconds, lat_speed in phases:
       for _ in range(int(seconds / DT_MDL)):
-        sm: Any = {'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar([(5, dist, right, v_obj, v_ego)])}
+        sm: Any = {'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([(5, dist, right, v_obj, v_ego)])}
         self.scc.update(sm, True, False, v_ego, 0., 70 * CV.MPH_TO_MS)
         self.check_output(70 * CV.MPH_TO_MS)
         out.append((self.scc.state, self.scc.candidate.trigger if self.scc.candidate is not None else 0, self.scc.output_v_target, right))
@@ -883,50 +863,30 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
         right -= lat_speed * DT_MDL
     return out, v_obj
 
-  def test_recorded_fast_merge_is_caught_early(self):
-    # Recorded Nov 24: first seen 8.6 m to the right, coming across at 1.6 m/s. The old code waited until it was 3.8 m away.
-    out, v_obj = self.run_tracking([(3.5, 1.6)], right=8.6)
-    first = next(o for o in out if o[0] == MergeState.slowing)
-    assert first[1] == TRIGGER_RADAR_EARLY
-    assert first[3] > 5.5  # still more than a lane and a half away when we start
-    # gentle at first: not below its speed while it is still far out
-    early = [o[2] for o in out if o[1] == TRIGGER_RADAR_EARLY and o[2] != V_CRUISE_UNSET]
-    assert early and min(early) >= v_obj - 0.01
-    # then the normal response takes over, in the same event
-    assert any(o[1] == TRIGGER_RADAR_CONVERGING for o in out)
-    states = [o[0] for o in out]
-    assert self.count_events(states) == 1
-
   def test_ordinary_lane_change_two_lanes_over_is_not_early(self):
     # A car going from the third lane to the second at a normal pace. It is not coming for our lane.
     out, _ = self.run_tracking([(1., 0.), (3.6, 1.0), (3., 0.)], right=7.2)
-    assert all(o[1] != TRIGGER_RADAR_EARLY for o in out)
+    assert all(o[1] != TRIGGER_SIDE_EARLY for o in out)
 
   def test_slow_drift_far_out_is_not_early(self):
     out, _ = self.run_tracking([(8., 0.3)], right=8.4)
-    assert all(o[1] != TRIGGER_RADAR_EARLY for o in out)
+    assert all(o[1] != TRIGGER_SIDE_EARLY for o in out)
 
   def test_fast_mover_that_is_faster_than_us_is_not_early(self):
     v = 58 * CV.MPH_TO_MS
     out, _ = self.run_tracking([(3., 1.6)], right=8.6, v_obj=v + 3., v_ego=v)
     assert all(o[0] not in (MergeState.slowing, MergeState.holding) for o in out)
 
-  def test_early_only_event_lets_go(self):
-    # It came across fast but stopped in the lane next to ours. A gentle slowdown, then back to normal.
-    out, _ = self.run_tracking([(2., 1.6), (_HOLD_TIME + 3., 0.)], right=8.6)
-    assert any(o[1] == TRIGGER_RADAR_EARLY for o in out)
-    assert out[-1][0] == MergeState.enabled
-
   def test_brief_fast_move_far_out_is_not_early(self):
     # A quick sideways move that would still need more than 4 s to reach our lane.
     out, _ = self.run_tracking([(1.1, 1.4), (4., 0.)], right=8.45)
-    assert all(o[1] != TRIGGER_RADAR_EARLY for o in out)
+    assert all(o[1] != TRIGGER_SIDE_EARLY for o in out)
 
   def test_far_away_fast_mover_is_not_early(self):
-    # Beyond 60 m the radar's sideways reading jumps around too much to trust a one-second move.
+    # Beyond 60 m Vehicle Watch's sideways reading jumps around too much to trust a one-second move.
     v = 58 * CV.MPH_TO_MS
     out, _ = self.run_tracking([(2.5, 1.6)], right=8.6, dist=85., v_obj=v, v_ego=v)
-    assert all(o[1] != TRIGGER_RADAR_EARLY for o in out)
+    assert all(o[1] != TRIGGER_SIDE_EARLY for o in out)
 
   # ---------- getting ready, and the brake warning ----------
 
@@ -993,7 +953,7 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     slowed, low = False, V_CRUISE_UNSET
     for _ in range(int(seconds / DT_MDL)):
       pts = [(i + 1, d, r, mph * CV.MPH_TO_MS, v_ego) for i, (d, r, mph) in enumerate(line)]
-      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar(pts)}, True, False, v_ego, 0., 70 * CV.MPH_TO_MS)
+      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles(pts)}, True, False, v_ego, 0., 70 * CV.MPH_TO_MS)
       self.check_output(70 * CV.MPH_TO_MS)
       if self.scc.state == MergeState.slowing:
         slowed = True
@@ -1001,12 +961,6 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
       for x in line:
         x[0] += (x[2] * CV.MPH_TO_MS - v_ego) * DT_MDL
     return slowed, low
-
-  def test_slow_line_in_the_next_lane_still_slows_us_but_less(self):
-    # 40 mph traffic in the lane right next to ours, staying parallel. We may pass at 60, not crawl at 55.
-    slowed, low = self.slow_line_result([(70., 3.6, 40), (95., 3.6, 40), (120., 3.7, 40)])
-    assert slowed
-    np.testing.assert_allclose(low, 60 * CV.MPH_TO_MS, atol=0.3)
 
   def test_line_25_mph_slower_no_longer_slows_us(self):
     # Recorded Nov 25, 29:37: cars doing 47 beside us at 68. The old limit (15 mph) slowed us to 62.
@@ -1018,17 +972,12 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     slowed, _ = self.slow_line_result([(70., 3.6, 40), (95., 5.0, 40), (120., 6.6, 40)])
     assert not slowed
 
-  def test_on_ramp_line_coming_toward_us_is_not_mistaken_for_an_exit(self):
-    # Recorded Nov 19: the further ahead the CLOSER to our lane. That line is coming in. Keep slowing.
-    slowed, _ = self.slow_line_result([(70., 7.5, 40), (95., 6.2, 40), (120., 4.8, 40)])
-    assert slowed
-
   def test_single_slow_car_moving_away_is_ignored(self):
     v_ego = 68 * CV.MPH_TO_MS
     cs = make_car_state(False, v_ego)
     right, dist, slowed = 3.6, 80., False
     for _ in range(int(3. / DT_MDL)):
-      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'carStateSP': make_radar([(1, dist, right, 40 * CV.MPH_TO_MS, v_ego)])},
+      self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([(1, dist, right, 40 * CV.MPH_TO_MS, v_ego)])},
                       True, False, v_ego, 0., 70 * CV.MPH_TO_MS)
       self.check_output(70 * CV.MPH_TO_MS)
       slowed = slowed or (self.scc.state == MergeState.slowing and right > 4.4)

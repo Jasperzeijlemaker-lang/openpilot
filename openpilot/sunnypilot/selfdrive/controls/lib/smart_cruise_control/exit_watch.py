@@ -32,7 +32,7 @@ _IN_LANE = (0.2, 0.8)  # fraction of the lane width, measured from the line we s
 _LEFT_LANE = 0.95  # fraction: the vehicle is now out over where our far line would be
 _OUT_MAX = 2.2  # fraction: further than this is not "just left our lane"
 _IN_LANE_MEMORY = 4.  # s. It must have been in our lane this recently
-_TRACK_JUMP_DIST = 4.  # m between frames: the radar reused the slot
+_TRACK_JUMP_DIST = 4.  # m between frames: the tracker gave the id to another vehicle
 _DRIFT_FOLLOW = 0.4  # m. Our lane, as the model draws it, has shifted this far toward the leaving vehicle
 _ENTER_TIME = 0.3  # s
 _HOLD_TIME = 2.  # s
@@ -159,7 +159,7 @@ class ExitWatch:
     width = self._width_ref
 
     try:
-      points = sm['carStateSP'].mergeRadarTracks
+      points = sm['cameraVehiclesSP'].vehicles
     except (KeyError, AttributeError):
       return None
 
@@ -168,7 +168,7 @@ class ExitWatch:
 
     best = None
     for point in points:
-      slot, dist, y_right, v_rel = int(point.slot), float(point.dRel), -float(point.yRel), float(point.vRel)
+      slot, dist, y_right, v_rel = int(point.id), float(point.dRel), -float(point.yRel), float(point.vRel)
       if not (_finite(dist, y_right, v_rel) and _OBJ_MIN_DIST < dist < _OBJ_MAX_DIST and abs(y_right) < 20. and
               _OBJ_MIN_SPEED < v_ego + v_rel < _SANE_SPEED):
         continue

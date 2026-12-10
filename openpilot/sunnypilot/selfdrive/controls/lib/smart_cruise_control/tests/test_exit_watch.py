@@ -7,7 +7,7 @@ from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.exit_watch import ExitWatch, _HOLD_TIME
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_model, make_radar, make_car_state
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_model, make_vehicles, make_car_state
 
 V = 29.  # m/s, 65 mph
 XS = [float(x) for x in ModelConstants.X_IDXS]
@@ -42,8 +42,8 @@ def scene(lead_right: float, lead_dist: float = 40., split: int = 0, path_drift:
   position.x = px
   position.y = [0. for _ in px]
   md.position = position
-  radar = make_radar([(3, lead_dist, lead_right, V if lead_v is None else lead_v, v_ego)])
-  return {'modelV2': md, 'carState': make_car_state(blinker, v_ego), 'carStateSP': radar}
+  vehicles = make_vehicles([(3, lead_dist, lead_right, V if lead_v is None else lead_v, v_ego)])
+  return {'modelV2': md, 'carState': make_car_state(blinker, v_ego), 'cameraVehiclesSP': vehicles}
 
 
 def run(watch, seconds, lead_from, lead_to, **kw):
@@ -143,20 +143,20 @@ class TestExitWatch:
     w.update(run_ok, V)
     assert w.fault and not w.split
 
-  def test_missing_radar_and_bad_numbers(self):
+  def test_missing_vehicles_and_bad_numbers(self):
     w = ExitWatch()
     sm = scene(0., split=1)
-    del sm['carStateSP']
+    del sm['cameraVehiclesSP']
     w.update(sm, V)
     assert not w.fault
     for bad in (float('nan'), float('inf'), -1e30, 1e30):
       w = ExitWatch()
       for _ in range(30):
         sm = scene(4.5, split=1)
-        sm['carStateSP'].mergeRadarTracks[0].dRel = bad
+        sm['cameraVehiclesSP'].vehicles[0].dRel = bad
         w.update(sm, V)
         sm = scene(4.5, split=1)
-        sm['carStateSP'].mergeRadarTracks[0].yRel = bad
+        sm['cameraVehiclesSP'].vehicles[0].yRel = bad
         w.update(sm, bad if bad != 1e30 else V)
         sm = scene(bad if np.isfinite(bad) else 0., split=1)
         w.update(sm, V)

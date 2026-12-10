@@ -266,7 +266,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
       leadsDistance @16 :List(Float32);
       leadsLateralOffset @17 :List(Float32);
       leadsSpeed @18 :List(Float32);
-      radarObjects @19 :UInt8; # How many moving vehicles the car's radar reports beside our lane.
+      sideVehicles @19 :UInt8; # How many moving vehicles the camera (Vehicle Watch) sees beside our lane.
       # Exit Watch (watch only, changes nothing): our lane splits and the vehicle ahead takes the other branch.
       exitSplit @20 :Bool;
       exitFollowing @21 :Bool; # ...and our planned path drifts after it.
@@ -501,7 +501,7 @@ struct BackupManagerSP @0xf98d843bfd7004a3 {
 
 struct CarStateSP @0xb86e6369214c01c8 {
   speedLimit @0 :Float32;
-  mergeRadarTracks @1 :List(MergeRadarTrack); # Raw front radar objects, for Smart Cruise Control - Merge only.
+  mergeRadarTracksDEPRECATED @1 :List(MergeRadarTrack); # No longer filled: Merge Assist is camera only (cameraVehiclesSP).
 
   struct MergeRadarTrack {
     slot @0 :UInt8;
@@ -539,7 +539,22 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   }
 }
 
-struct CustomReserved10 @0xcb9fd56c7057593a {
+struct CameraVehiclesSP @0xcb9fd56c7057593a {
+  # Vehicles around us seen by the road camera only (Vehicle Watch). No radar.
+  frameId @0 :UInt32;
+  detectorOk @1 :Bool;
+  vehicles @2 :List(CameraVehicle);
+  bearingSpeeds @3 :Bool;   # latSpeed below is filled (Vehicle Watch); Merge Assist then requires it to agree with a move
+
+  struct CameraVehicle {
+    id @0 :UInt16;
+    dRel @1 :Float32;       # m ahead
+    yRel @2 :Float32;       # m, middle of the vehicle, positive is left
+    vRel @3 :Float32;       # m/s, negative means we are catching up
+    signal @4 :Int8;        # turn signal seen: -1 left, +1 right (as seen from behind the vehicle), 0 none
+    signalProb @5 :Float32;
+    latSpeed @6 :Float32;   # m/s sideways, positive is left, from the change of direction in the picture only
+  }
 }
 
 struct CustomReserved11 @0xc2243c65e0340384 {
