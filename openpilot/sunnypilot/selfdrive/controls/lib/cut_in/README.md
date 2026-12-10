@@ -1,51 +1,57 @@
-# Cut-In Assist (alpha)
+# Cut-In Assist (alpha) — camera only
 
-Slows down earlier for cars entering your lane. Needs sunnypilot Longitudinal Control.
+Slows down earlier for cars entering your lane. It uses **only the road camera**; radar is never read. It needs sunnypilot Longitudinal Control.
 
 ## How it works
 
-1. **Find cars beside you.** Uses radar tracks if your car sends them. On radarless cars (Ioniq 6 HDA2), it uses the model's predicted future leads (`leadsV3[1]`, `leadsV3[2]`).
-2. **Motion cue.** Tracks each car's sideways speed relative to our planned path. It works out the *time to entry*: how long until the car's near side crosses our lane line.
-3. **Blinker cue** (`CutInBlinkerVision`). Projects each car onto the road camera and measures red/amber light on its left and right sides. A side counts as flashing when its brightness pulses at 0.75–2.6 Hz *and* repeats one period later. Hazards (both sides in sync) are ignored.
-4. **Response.**
-   - **PREDICTED** (moving toward our line, entry ≤ 2.0 s, or ≤ 3.5 s with a blinker): lift / brake lightly, capped at −1.5 m/s². Many of these abort, so we only cover the brake like a human would.
-   - **COMMITTED** (near side ≥ 0.3 m over our line, not leaving): the car goes to the MPC as `leadTwo`, so normal follow-distance braking handles it.
-   - **INTENT** (blinker toward us, not moving yet): gentle ease-off to open a ~1 s gap. Capped at −1.0 m/s². Skipped if the car is faster than us or our own blinker is on.
+The `cutind` process does the camera work. `plannerd` only reads its `cutInStateSP` message.
 
-## Real-data results (comma2k19 highway radar, `sunnypilot/tools/cut_in_eval`)
+1. **Find cars.** A YOLOX-nano vehicle detector (Apache-2.0, 3.6 MB) runs on the road camera at ~10 Hz. The road strip is cut into overlapping left/right halves and stacked into one square input, so a single inference covers the whole road at about twice the resolution.
+2. **Measure them** (`vision_tracker.py`). The bottom edge of a box is where the tires meet the road. Camera height plus `liveCalibration` pitch/yaw turn that pixel row into a distance.
+   - The box's inner edge gives the car's near side directly.
+   - Positions are measured relative to the model's planned path, so curves don't look like sideways motion.
+   - Speed comes from how the distance changes over 1 s.
+3. **Blinkers** (`blinker_detector.py`). The detector measures warm (red/amber) light in each half of the detected box.
+   - A side counts as flashing when its brightness pulses at 0.75–2.6 Hz and repeats one period later.
+   - Hazards (both sides flashing in sync) are ignored.
+   - Color is measured relative to the rest of the box, so it works across cameras.
+4. **The driving model's future leads** (`leadsV3[1..2]`) are added too, since they also come from the camera. A box already covering the same car takes priority.
+5. **Decide** (`cut_in_predictor.py`).
+   - **PREDICTED:** the car is moving toward our line, entering within 2.0 s (3.5 s if it's signalling toward us). The car lifts off / brakes lightly, capped at −1.5 m/s².
+   - **COMMITTED:** the car's near side is ≥ 0.3 m over our line and it isn't leaving. It goes to the MPC as `leadTwo`, so normal follow-distance braking handles it.
+   - **INTENT:** blinker toward us, no movement yet. The car eases off gently, capped at −1.0 m/s².
 
-Tuned on 4 h (two cars), tested on 3.1 h of a third car it never saw:
+## Video test results (comma2k19 dashcam footage, `sunnypilot/tools/cut_in_eval`)
 
-| | Tuning set | Held-out car |
-|---|---|---|
-| Cut-ins within 55 m caught | 80% | 87% |
-| Reaction before car is fully in our lane (median) | 1.7 s | 1.8 s |
-| False braking per hour | 0 | 0 |
-| Small false lifts per hour (≤ −0.5 m/s², ~1 s) | 13 | 13 |
+No radar is used anywhere, including the answer key.
 
-Blinker detector on real dashcam video:
-- **Cut-in cars:** 33% flagged on the side facing us, 0% on the wrong side.
-- **Steady neighbours:** 0–3% flagged.
+- **Tuning set:** car A, 1.1 h of July daytime highway.
+- **Test sets:** car A three months later, and car B (a different car, mostly driving at night).
 
-Lessons from real radar:
-- It reports a car's nearest corner, not its center.
-- Lateral noise grows with distance.
-- Passing a car makes its reflection point slide along the body.
-- Track slots get reused for different cars.
+| | Car A, July (tuning) | Car A, Oct–Nov (test) | Car B (test, different car) |
+|---|---|---|---|
+| Video | 1.07 h | 1.07 h | 0.75 h (11 of 50 clips at night) |
+| Cut-ins caught | 19 / 20 | 8 / 10 | 3 / 3 |
+| Reaction before car fully in lane (median) | 1.45 s | 1.9 s | 2.25 s |
+| Caught cut-ins with blinker spotted | 13 | 6 | 1 |
+| False braking per hour | 0 | 0 | 0 |
+| Small false lifts per hour (≤ −0.5 m/s², ~1 s) | 11 | 18 | 13 (night clips: 24) |
 
-## Toggles
+The test sets hold only 13 cut-ins in total, so treat these as early numbers. The two misses were slow drifts 36–51 m away.
 
-- `CutInAssist`: Settings → Cruise → Cut-In Assist (Alpha)
-- `CutInBlinkerVision`: Settings → Cruise → Cut-In Assist: Read Other Cars' Blinkers
+## Toggle
+
+`CutInAssist`: Settings → Cruise → Cut-In Assist (Alpha). On first start, `cutind` downloads the detector (sha256-checked) to `/data/media/0/cut_in/`.
 
 ## Debugging
 
-Publishes `cutInStateSP` at 20 Hz (logged). Plot `state`, `timeToEntry`, `blinkerProb`, `yieldAccel`, `virtualLeadDRel` in PlotJuggler next to `longitudinalPlan.aTarget`. Every state change is also logged as `cut_in_state` in swaglog.
+`cutInStateSP` is logged at 20 Hz. Plot `state`, `timeToEntry`, `blinkerProb`, `yieldAccel` and `virtualLeadDRel` next to `longitudinalPlan.aTarget`.
 
-## Known limits
+## Known limits / untested
 
-- The narrow road camera can't see cars closer than ~8 m in the next lane, so blinker reading only works farther out. Motion detection still works up close.
-- Some cars use red rear signals. The detector reads brightness pulses, not color, so these still work. Strong flicker (LED PWM, sun through trees) can rarely look like a blinker. The planner also requires the car to be close to our lane and the cue to persist for 0.3 s.
-- Tune in `cut_in_predictor.py` (thresholds at the top) and `blinker_detector.py`.
+- **Not yet run on a comma device.** On-device inference uses tinygrad's ONNX runner, with onnxruntime as a fallback. Its speed on the comma 4 alongside modeld is unmeasured.
+- The narrow road camera misses cars right beside us (closer than ~6–8 m in the next lane). The detector also skips boxes cut off by the image edge.
+- At night, the detector sees far fewer cars (mostly only lit, nearby ones).
+- Distance assumes flat ground and a 1.22 m camera height.
 
 Tests: `pytest sunnypilot/selfdrive/controls/lib/tests/test_cut_in.py`
