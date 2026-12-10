@@ -33,87 +33,115 @@ def first_time(results, state):
 
 
 # ---------------- predictor ----------------
+# Targets use source="model" (y = car center) unless a test is about radar (y = near corner).
 
-def test_drifting_car_commits_before_entering():
-  # car in right lane center (3.6 m) moving left at 0.8 m/s; near side crosses our line (y=1.8+0.9=2.7) at t ~= 1.1 s
+def M(tid, **kw):
+  return TargetObs(tid, source="model", **kw)
+
+
+def test_drifting_car_lift_then_commit():
+  # right-lane car (center 3.6 m) moving left at 0.8 m/s: near side reaches our line (2.7 m) at ~1.1 s,
+  # 0.3 m over it (2.4 m) at ~1.5 s
   pred = CutInPredictor()
-  res = run(pred, 3.0, lambda t: TargetObs(1, d_rel=20.0, y=3.6 - 0.8 * t, v_lead=V_EGO - 2.0))
+  res = run(pred, 3.0, lambda t: M(1, d_rel=20.0, y=3.6 - 0.8 * t, v_lead=V_EGO - 2.0))
+  t_pred = first_time(res, CutInState.PREDICTED)
   t_commit = first_time(res, CutInState.COMMITTED)
-  assert t_commit is not None and t_commit < 1.1, t_commit
+  assert t_pred is not None and t_pred < 0.8, t_pred          # soft reaction well before the line
+  assert t_commit is not None and 1.2 < t_commit < 1.8, t_commit
+  assert min(r.yield_accel for r in res[:int(t_commit / DT)]) >= -1.5 - 1e-6   # gentle until it's actually over
   vl = next(r for r in res if r.state == CutInState.COMMITTED).virtual_lead
-  assert vl is not None and vl.dRel >= 20.0 and abs(vl.vLead - (V_EGO - 2.0)) < 1e-6
+  assert vl is not None and abs(vl.vLead - (V_EGO - 2.0)) < 1e-6
+
+
+def test_radar_near_corner_geometry():
+  # radar reports the near corner: a normal neighbour shows up at ~2.7 m, not 3.6 m, and must be ignored
+  pred = CutInPredictor()
+  res = run(pred, 4.0, lambda t: TargetObs(20, d_rel=18.0, y=2.7 + 0.08 * np.sin(2 * np.pi * 0.4 * t), v_lead=V_EGO))
+  assert all(r.state == CutInState.NONE for r in res)
 
 
 def test_steady_neighbor_ignored():
-  # adjacent car holding its lane with normal wobble: never a cut-in
   pred = CutInPredictor()
-  res = run(pred, 5.0, lambda t: TargetObs(2, d_rel=15.0, y=3.6 + 0.12 * np.sin(2 * np.pi * 0.3 * t), v_lead=V_EGO))
+  res = run(pred, 5.0, lambda t: M(2, d_rel=15.0, y=3.6 + 0.12 * np.sin(2 * np.pi * 0.3 * t), v_lead=V_EGO))
   assert all(r.state == CutInState.NONE for r in res)
   assert all(r.yield_accel == 0.0 for r in res)
 
 
 def test_car_leaving_our_lane_ignored():
   pred = CutInPredictor()
-  res = run(pred, 3.0, lambda t: TargetObs(3, d_rel=25.0, y=2.4 + 0.8 * t, v_lead=V_EGO))
-  assert all(r.state != CutInState.COMMITTED for r in res)
+  res = run(pred, 3.0, lambda t: M(3, d_rel=25.0, y=2.4 + 0.8 * t, v_lead=V_EGO))
+  assert all(r.state not in (CutInState.COMMITTED, CutInState.PREDICTED) for r in res)
+
+
+def test_lead_already_in_lane_not_flagged():
+  # a lead wandering a bit inside our lane never came from outside: not a cut-in
+  pred = CutInPredictor()
+  res = run(pred, 4.0, lambda t: M(4, d_rel=30.0, y=0.8 * np.sin(2 * np.pi * 0.25 * t), v_lead=V_EGO))
+  assert all(r.state == CutInState.NONE for r in res)
 
 
 def test_blinker_only_gives_gentle_yield():
   pred = CutInPredictor()
-  res = run(pred, 4.0, lambda t: TargetObs(4, d_rel=12.0, y=3.6, v_lead=V_EGO - 1.0, blinker_left=0.9))
+  res = run(pred, 4.0, lambda t: M(5, d_rel=12.0, y=3.6, v_lead=V_EGO - 1.0, blinker_left=0.9))
   assert first_time(res, CutInState.INTENT) is not None
   accels = [r.yield_accel for r in res]
-  assert min(accels) < -0.3                        # it does ease off
-  assert min(accels) >= YIELD_A_MIN - 1e-6         # but never harder than the cap
-  assert np.max(np.abs(np.diff(accels))) <= 0.8 * DT + 1e-6  # and smoothly
-  assert all(r.state != CutInState.COMMITTED for r in res)
+  assert min(accels) < -0.3
+  assert min(accels) >= YIELD_A_MIN - 1e-6
+  assert np.max(np.abs(np.diff(accels))) <= 0.8 * DT + 1e-6
+  assert all(r.state not in (CutInState.COMMITTED, CutInState.PREDICTED) for r in res)
 
 
 def test_wrong_side_blinker_ignored():
-  # right-lane car signalling RIGHT (away from us) is not a cut-in
   pred = CutInPredictor()
-  res = run(pred, 3.0, lambda t: TargetObs(5, d_rel=12.0, y=3.6, v_lead=V_EGO, blinker_right=0.9))
+  res = run(pred, 3.0, lambda t: M(6, d_rel=12.0, y=3.6, v_lead=V_EGO, blinker_right=0.9))
   assert all(r.state == CutInState.NONE for r in res)
 
 
-def test_blinker_makes_commit_earlier():
-  slow = lambda b: (lambda t: TargetObs(6, d_rel=18.0, y=3.6 - 0.45 * t, v_lead=V_EGO - 1.0, blinker_left=b))  # noqa: E731
-  t_plain = first_time(run(CutInPredictor(), 4.0, slow(0.0)), CutInState.COMMITTED)
-  t_blink = first_time(run(CutInPredictor(), 4.0, slow(0.9)), CutInState.COMMITTED)
+def test_blinker_makes_reaction_earlier():
+  slow = lambda b: (lambda t: M(7, d_rel=18.0, y=4.2 - 0.45 * t, v_lead=V_EGO - 1.0, blinker_left=b))  # noqa: E731
+  first = lambda res: min((x for x in (first_time(res, CutInState.PREDICTED), first_time(res, CutInState.COMMITTED)) if x is not None),  # noqa: E731
+                          default=None)
+  t_plain = first(run(CutInPredictor(), 5.0, slow(0.0)))
+  t_blink = first(run(CutInPredictor(), 5.0, slow(0.9)))
   assert t_blink is not None and t_plain is not None and t_blink < t_plain
 
 
 def test_faster_car_signalling_needs_no_yield():
   pred = CutInPredictor()
-  res = run(pred, 3.0, lambda t: TargetObs(7, d_rel=10.0 + 4.0 * t, y=3.6, v_lead=V_EGO + 4.0, blinker_left=0.9))
+  res = run(pred, 3.0, lambda t: M(8, d_rel=10.0 + 4.0 * t, y=3.6, v_lead=V_EGO + 4.0, blinker_left=0.9))
   assert all(r.yield_accel == 0.0 for r in res)
 
 
 def test_ego_blinker_suppresses_intent():
   pred = CutInPredictor()
-  res = run(pred, 3.0, lambda t: TargetObs(8, d_rel=12.0, y=-3.6, v_lead=V_EGO, blinker_right=0.9), ego_blinker=True)
+  res = run(pred, 3.0, lambda t: M(9, d_rel=12.0, y=-3.6, v_lead=V_EGO, blinker_right=0.9), ego_blinker=True)
   assert all(r.state != CutInState.INTENT for r in res)
 
 
 def test_stationary_clutter_ignored():
   pred = CutInPredictor()
-  res = run(pred, 2.0, lambda t: TargetObs(9, d_rel=30.0 - V_EGO * t, y=2.6, v_lead=0.0))
+  res = run(pred, 2.0, lambda t: M(10, d_rel=30.0 - V_EGO * t, y=2.6, v_lead=0.0))
   assert all(r.state == CutInState.NONE for r in res)
 
 
 def test_released_when_car_vanishes():
   pred = CutInPredictor()
-  res = run(pred, 3.0, lambda t: TargetObs(10, d_rel=20.0, y=3.6 - 1.0 * t, v_lead=V_EGO) if t < 1.5 else None)
+  res = run(pred, 3.0, lambda t: M(11, d_rel=20.0, y=3.6 - 1.0 * t, v_lead=V_EGO) if t < 1.5 else None)
   assert res[int(1.4 / DT)].state == CutInState.COMMITTED
   assert res[-1].state == CutInState.NONE
 
 
+def test_passing_slower_car_needs_clearer_motion():
+  # we're overtaking a slower car at close range; radar corner slides 0.35 m/s toward us -> ignore
+  pred = CutInPredictor()
+  res = run(pred, 2.0, lambda t: TargetObs(12, d_rel=20.0 - 5.0 * t, y=2.9 - 0.35 * t, v_lead=V_EGO - 5.0))
+  assert all(r.state not in (CutInState.PREDICTED, CutInState.COMMITTED) for r in res)
+
+
 def test_curved_road_uses_path():
-  # road curves right: our path is at y=+2.0 at 20 m. A car at y=3.8 there is in OUR lane-ish region,
-  # and a car at y=5.6 holding steady is a normal neighbour -> no cut-in.
   pred = CutInPredictor()
   for _ in range(60):
-    r = pred.update(V_EGO, [TargetObs(11, d_rel=20.0, y=5.6, v_lead=V_EGO)], path_y=lambda x: 0.1 * x)
+    r = pred.update(V_EGO, [M(13, d_rel=20.0, y=5.6, v_lead=V_EGO)], path_y=lambda x: 0.1 * x)
   assert r.state == CutInState.NONE
 
 

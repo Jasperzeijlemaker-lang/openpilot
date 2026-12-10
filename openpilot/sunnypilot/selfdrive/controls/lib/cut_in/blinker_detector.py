@@ -142,11 +142,15 @@ class BlinkerDetector:
 
 def light_scores_nv12(y_plane: np.ndarray, uv_plane: np.ndarray, box: tuple[int, int, int, int]) -> tuple[float, float]:
   """
-  Brightness of red/amber light in the left and right thirds of a vehicle box.
+  Brightness of warm (red/amber) light in the left and right halves of a vehicle box.
 
   y_plane: (H, W) uint8 luma. uv_plane: (H/2, W/2, 2) uint8 interleaved Cb, Cr (NV12).
   box: (x0, y0, x1, y1) in full-resolution pixel coordinates, already clipped to the image.
   Returns (left_score, right_score), in image left/right = the car's own left/right when seen from behind.
+
+  Color is measured relative to the box itself (local white balance), because absolute chroma
+  levels differ a lot between cameras and lighting: on comma2k19's EON in sunlight, lit lamps
+  never get anywhere near the Cr levels of a saturated modern sensor.
   """
   x0, y0, x1, y1 = box
   if x1 - x0 < 6 or y1 - y0 < 4:
@@ -154,19 +158,18 @@ def light_scores_nv12(y_plane: np.ndarray, uv_plane: np.ndarray, box: tuple[int,
 
   ys = y_plane[y0:y1, x0:x1].astype(np.float32)
   uv = uv_plane[y0 // 2:(y1 + 1) // 2, x0 // 2:(x1 + 1) // 2].astype(np.float32)
-  # upsample chroma to luma size (nearest), then crop to match
   cb = np.repeat(np.repeat(uv[..., 0], 2, axis=0), 2, axis=1)[:ys.shape[0], :ys.shape[1]]
   cr = np.repeat(np.repeat(uv[..., 1], 2, axis=0), 2, axis=1)[:ys.shape[0], :ys.shape[1]]
+  ys = ys[:cb.shape[0], :cb.shape[1]]
 
-  # red and amber both have high Cr; amber has low Cb, red has mid Cb. Lit lamps are bright.
-  redness = np.clip(cr - 145.0, 0.0, None)
-  not_blue = np.clip(140.0 - cb, 0.0, None) / 140.0
-  bright = np.clip(ys - 70.0, 0.0, None) / 185.0
-  light = redness * (0.5 + not_blue) * bright  # roughly 0..~150
+  # warm = redder than this box's typical pixel; amber is also less blue
+  warmth = (cr - np.median(cr)) + 0.5 * (np.median(cb) - cb)
+  bright = np.clip(ys - np.median(ys), 0.0, None)
+  light = np.clip(warmth - 2.0, 0.0, None) * (8.0 + bright) / 8.0
 
   w = light.shape[1]
-  third = max(1, w // 3)
-  # use the brightest pixels in each region, so a small lamp in a big box still registers
+  half = max(1, w // 2)
+
   def region_score(region: np.ndarray) -> float:
     flat = region.ravel()
     if flat.size == 0:
@@ -174,4 +177,6 @@ def light_scores_nv12(y_plane: np.ndarray, uv_plane: np.ndarray, box: tuple[int,
     k = max(4, flat.size // 10)
     return float(np.partition(flat, -k)[-k:].mean())
 
-  return region_score(light[:, :third]), region_score(light[:, w - third:])
+  # halves, not thirds: survives a box that's off by a fraction of a car width (the steady center
+  # brake light lands in both halves, but steady light carries no blink-band energy)
+  return region_score(light[:, :half]), region_score(light[:, w - half:])

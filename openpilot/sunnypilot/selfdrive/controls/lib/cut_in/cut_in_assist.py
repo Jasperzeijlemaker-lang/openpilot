@@ -23,7 +23,8 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.blinker_detector import BlinkerDetector, light_scores_nv12
-from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.cut_in_predictor import CutInPredictor, CutInResult, CutInState, TargetObs
+from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.cut_in_predictor import (CAR_HALF_WIDTH, RADAR_EDGE_HALF_WIDTH, CutInPredictor,
+                                                                                 CutInResult, CutInState, TargetObs)
 from openpilot.sunnypilot.selfdrive.controls.lib.cut_in.projection import RADAR_TO_CAMERA, vehicle_box
 
 MODEL_LEAD_MIN_PROB = 0.3
@@ -31,6 +32,13 @@ MODEL_ID_BASE = 10000
 MAX_VISION_TARGETS = 6
 MAX_VISION_D_REL = 60.0
 STOPPING_DIST_DECEL = 2.5
+
+
+def center_y(t: TargetObs) -> float:
+  """Radar reports the car's nearest corner; the camera box needs its center."""
+  if t.source == "radar":
+    return t.y + np.sign(t.y) * (CAR_HALF_WIDTH - RADAR_EDGE_HALF_WIDTH)
+  return t.y
 
 
 def _obstacle(lead) -> float:
@@ -168,7 +176,7 @@ class CutInAssist:
     rpy = list(sm['liveCalibration'].rpyCalib) if sm.recv_frame['liveCalibration'] > 0 else [0., 0., 0.]
     near = sorted((t for t in targets if t.d_rel < MAX_VISION_D_REL), key=lambda t: t.d_rel)[:MAX_VISION_TARGETS]
     for t in near:
-      box = vehicle_box(t.d_rel, t.y, rpy, w, h)
+      box = vehicle_box(t.d_rel, center_y(t), rpy, w, h)
       if box is None:
         continue
       left, right = light_scores_nv12(y_plane, uv_plane, box)

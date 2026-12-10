@@ -21,6 +21,8 @@ LAMP_HEIGHT = 0.85          # m, typical tail-light height above the road
 CAR_HALF_WIDTH = 0.9        # m
 BOX_UP = 0.35               # m above lamp center
 BOX_DOWN = 0.25             # m below lamp center
+PAD_SIDE = 0.4              # m extra on each side (calibration error; real cars measured ~2.1-2.3 m wide on video)
+PAD_UP = 0.15               # m extra on top (SUVs/trucks have higher lamps)
 RADAR_TO_CAMERA = 1.52      # m, radar/lead dRel is measured from ~1.5 m ahead of the camera
 
 # device frame: x forward, y right, z down. view frame: x right, y down, z forward
@@ -41,7 +43,7 @@ def rot_from_euler(roll: float, pitch: float, yaw: float) -> np.ndarray:
 
 
 def vehicle_box(d_rel: float, y_right: float, rpy_calib, width: int, height: int,
-                focal: float | None = None) -> tuple[int, int, int, int] | None:
+                focal: float | None = None, pad_side: float = PAD_SIDE, pad_up: float = PAD_UP) -> tuple[int, int, int, int] | None:
   """
   Pixel box (x0, y0, x1, y1) around the tail-light band of a vehicle.
 
@@ -55,11 +57,13 @@ def vehicle_box(d_rel: float, y_right: float, rpy_calib, width: int, height: int
 
   x = d_rel + RADAR_TO_CAMERA
   z_lamp = CAMERA_HEIGHT - LAMP_HEIGHT  # positive = below the camera (device z is down)
+  hw = CAR_HALF_WIDTH + pad_side
+  top = z_lamp - BOX_UP - pad_up
   corners_calib = np.array([
-    [x, y_right - CAR_HALF_WIDTH, z_lamp - BOX_UP],
-    [x, y_right + CAR_HALF_WIDTH, z_lamp - BOX_UP],
-    [x, y_right - CAR_HALF_WIDTH, z_lamp + BOX_DOWN],
-    [x, y_right + CAR_HALF_WIDTH, z_lamp + BOX_DOWN],
+    [x, y_right - hw, top],
+    [x, y_right + hw, top],
+    [x, y_right - hw, z_lamp + BOX_DOWN],
+    [x, y_right + hw, z_lamp + BOX_DOWN],
   ])
 
   device_from_calib = rot_from_euler(*[float(v) for v in rpy_calib]) if len(rpy_calib) == 3 else np.eye(3)
