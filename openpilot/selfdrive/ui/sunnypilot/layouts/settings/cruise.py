@@ -75,6 +75,13 @@ class CruiseLayout(Widget):
                      "Expect more slowdowns in busy traffic, because vehicles that pass and pull in ahead of you can trigger it."),
       param="SmartCruiseControlMergeBothSides")
 
+    self.scc_merge_net_toggle = toggle_item_sp(
+      title=tr("Merge: Merge-Intent Network (test)"),
+      description=tr("A small learned model looks at each vehicle beside you and judges how likely it is to come into your lane. " +
+                     "Merge Assist only slows for a vehicle it thinks is really coming over, and can start a little earlier when it is sure. " +
+                     "Off: the hand-written rules only."),
+      param="SmartCruiseControlMergeNet")
+
     self.scc_merge_max_drop = option_item_sp(
       title=tr("Merge: Max Speed Reduction (mph)"),
       param="SmartCruiseControlMergeMaxDrop",
@@ -119,6 +126,7 @@ class CruiseLayout(Widget):
       self.scc_merge_toggle,
       self.scc_merge_test_toggle,
       self.scc_merge_both_sides_toggle,
+      self.scc_merge_net_toggle,
       self.scc_merge_max_drop,
       self.accel_boost_toggle,
       self.custom_acc_toggle,

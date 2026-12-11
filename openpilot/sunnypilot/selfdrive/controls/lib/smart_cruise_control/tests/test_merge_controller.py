@@ -294,8 +294,9 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
 
   def test_full_cycle_releases_speed(self):
     # merge in: 3.6 m -> 0 m (fully in our lane, now an ordinary lead)
-    self.run_scene(5., lat_speed=0.8, stop_y=0.)
-    assert self.scc.state in (MergeState.slowing, MergeState.holding)
+    self.run_scene(2.5, lat_speed=0.8, stop_y=0.)
+    assert self.scc.state in (MergeState.slowing, MergeState.holding)    # slowing while it comes over
+    self.run_scene(2.5, y0=1.6, lat_speed=0.8, stop_y=0.)
 
     self.run_scene(_LOST_TIME + _HOLD_TIME + 0.5, y0=0., lat_speed=0.)
     assert self.scc.state == MergeState.enabled
@@ -644,8 +645,8 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     self.params.put("SmartCruiseControlMergeMaxDrop", 40, block=True)
     self.scc = SmartCruiseControlMerge()
     self.run_scene(2., dist=30., v=24., lat_speed=0.8, stop_y=1.2)
-    # 30 m ahead is about 1 s: aim well under their 24 m/s so the gap grows
-    assert self.scc.output_v_target < 24. - 3.
+    # 30 m ahead is plenty of room (more than 1.5 car lengths): match their 24 m/s, like a driver letting someone in
+    assert 24. - 0.6 <= self.scc.output_v_target <= 24. + 0.05
 
   def test_debug_slots_are_logged(self):
     self.run_scene(0.5, y0=3.6, v=27., lat_speed=0., prob=0.1)
@@ -791,15 +792,25 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     return sum(1 for a, b in zip([False] + active, active, strict=False) if b and not a)
 
   def test_target_is_close_to_the_merging_cars_speed(self):
-    # 50 mph car, 1.5 s ahead of us: aim a few mph under it, not 9 under as before.
+    # 50 mph car, 38 m ahead (plenty of room): aim at its speed.
     states, triggers, targets = self.run_phases([(2., 0.), (2., 0.75)])
     low = min(t for t in targets if t != V_CRUISE_UNSET)
-    assert 43 * CV.MPH_TO_MS < low < 49 * CV.MPH_TO_MS
+    assert 49 * CV.MPH_TO_MS < low <= 50.05 * CV.MPH_TO_MS
+
+  def test_follow_lets_go_when_a_car_stops_in_the_next_lane(self):
+    # CARLA 2026-12-10: it came over from two lanes out and stopped in the lane next to ours. We kept slowing ~5 s.
+    v = 56 * CV.MPH_TO_MS
+    states, triggers, targets = self.run_phases([(1., 0.), (3., 0.9), (6., 0.)], v_obj=v - 3., v_ego=v, dist=45., right=6.0)
+    assert self.count_events(states) >= 1                       # it did react while the car was coming over
+    stopped = int(4. / DT_MDL)
+    let_go = next(i for i in range(stopped, len(states)) if states[i] == MergeState.enabled)
+    assert (let_go - stopped) * DT_MDL < _LOST_TIME + _HOLD_TIME + 2.0   # about 3 s after it stopped, not 5+
+    assert states[-1] == MergeState.enabled
 
   def test_follow_lets_go_of_a_car_that_stays_beside_us(self):
-    # It moved toward us once, then just drives along in its lane, matching our speed. Do not hold the speed down for ever.
+    # It moved toward us once, then just drives along in its lane. Do not hold the speed down for ever.
     v = 56 * CV.MPH_TO_MS
-    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.75), (_SIDE_FOLLOW_TIME + _HOLD_TIME + 4., 0.)], v_obj=v, v_ego=v, dist=22.)
+    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.75), (_SIDE_FOLLOW_TIME + _HOLD_TIME + 4., 0.)], v_obj=v - 3., v_ego=v, dist=40.)
     assert self.count_events(states) == 1
     assert states[-1] == MergeState.enabled
 
@@ -834,16 +845,16 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     assert TRIGGER_SIDE_FOLLOW not in triggers[int(4.6 / DT_MDL):]
 
   def test_target_eases_to_the_cars_speed_once_it_is_in(self):
-    # While it moves in we aim under its speed to open a gap. Once it is in our lane we aim at its speed, not below.
+    # With room ahead we aim at its speed while it moves in, and let go as soon as it is in our lane.
     v_obj = 50 * CV.MPH_TO_MS
     states, triggers, targets = self.run_phases([(2., 0.), (5., 0.7), (2., 0.)], v_obj=v_obj)
     assert self.count_events(states) == 1
     slowing = [t for s, t in zip(states, targets, strict=True) if s == MergeState.slowing]
     holding = [t for s, t in zip(states, targets, strict=True) if s == MergeState.holding]
-    assert slowing and holding
-    assert min(slowing) < v_obj - 1.
-    np.testing.assert_allclose(holding, v_obj, atol=0.05)   # its speed exactly: the gap is not opened any further
-    assert len(holding) <= int(1.5 / DT_MDL) + 2            # and only for a moment, then the car's own cruise has it
+    assert slowing
+    assert min(slowing) >= v_obj - 0.6                       # its speed: no extra gap beyond about 1.5 car lengths
+    assert all(abs(t - v_obj) < 0.05 for t in holding)       # never below its speed once it is in
+    assert len(holding) <= int(1.0 / DT_MDL) + 2             # and only for a moment, then the car's own cruise has it
 
   # ---------- early: a vehicle coming across fast from further out ----------
 
@@ -892,7 +903,7 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
 
   def test_ready_brings_set_speed_to_our_speed_without_slowing(self):
     # Recorded Nov 25: in traffic at 58 mph with the cruise set to 70. A car far to the right drifts our way slowly.
-    out, _ = self.run_tracking([(1.5, 0.), (3., 0.5)], right=8.4, dist=28., v_obj=54 * CV.MPH_TO_MS)
+    out, _ = self.run_tracking([(1.5, 0.), (3., 0.5)], right=8.4, dist=28., v_obj=50 * CV.MPH_TO_MS)   # 8 mph slower: no room on arrival
     v_ego = 58 * CV.MPH_TO_MS
     ready = [o for o in out if o[0] == MergeState.enabled and o[2] != V_CRUISE_UNSET]
     assert ready, "expected the set speed to be prepared before any slowdown"
@@ -915,7 +926,7 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
     assert all(o[2] == V_CRUISE_UNSET for o in out)
 
   def test_ready_ends_when_the_car_stops_coming(self):
-    out, _ = self.run_tracking([(1.5, 0.), (1.5, 0.5), (8., 0.)], right=8.4, dist=28., v_obj=54 * CV.MPH_TO_MS)
+    out, _ = self.run_tracking([(1.5, 0.), (1.5, 0.5), (8., 0.)], right=8.4, dist=28., v_obj=50 * CV.MPH_TO_MS)
     assert any(o[2] != V_CRUISE_UNSET for o in out)
     assert out[-1][2] == V_CRUISE_UNSET
 

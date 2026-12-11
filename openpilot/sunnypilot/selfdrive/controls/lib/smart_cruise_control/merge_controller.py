@@ -47,6 +47,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.merge_net import HIST_FRAMES, MergeNet, window_features
 
 MergeState = custom.LongitudinalPlanSP.SmartCruiseControl.MergeState
 
@@ -95,14 +96,16 @@ _LANE_END_TIME = 0.5  # s. The lane must look like it ends for this long
 TRIGGER_NONE, TRIGGER_MEASURED, TRIGGER_PREDICTED, TRIGGER_ENCROACHING, TRIGGER_LANE_ENDING = range(5)
 TRIGGER_SIDE_CONVERGING, TRIGGER_SIDE_SLOW, TRIGGER_SIDE_FOLLOW, TRIGGER_SIDE_EARLY = 5, 6, 7, 8
 TRIGGER_BLINKER = 9
+TRIGGER_NET = 10  # the merge-intent network is sure this vehicle is coming over
 
 # Pass or wait. A vehicle that wants into our lane is only worth slowing for if we cannot simply be past it first.
 _PASS_CLEAR_GAP = 10.  # m. Measured distance is our nose to its tail. Add both car lengths to be clear in front
 _PASS_MARGIN = 1.  # s. We must be clear at least this long before it would arrive
-_PASS_MAX_TIME = 4.  # s. Never plan on a pass that takes longer than this
+_PASS_MAX_TIME = 5.  # s. Never plan on a pass that takes longer than this
 _PASS_MIN_CLOSING = 1.5  # m/s. We must really be faster
 _PASS_MOVING_IN_MAX_TIME = 2.  # s. A vehicle already moving over is only passed if we are almost past it
 _BLINKER_MOVE_TIME = 3.  # s. A driver who signals usually starts across about this long after
+_BLINKER_WAIT_TIME = 5.  # s. ...but a slower one whose lane goes on (no lane end seen) waits for a gap: we keep going if we are past by then
 # Waiting must also be possible. This cruise can only lift off, not brake: if getting in behind the vehicle would take
 # more slowing than that, hanging back is not an option. Then we keep our speed and go by. This is only used while it
 # is still more than a lane away (an on-ramp car). Once it is in the next lane we slow as much as the cruise can.
@@ -116,8 +119,8 @@ _WAIT_WIDE_OFFSET = 5.  # m. Only for a vehicle still more than a lane away. One
 _ALONGSIDE_DIST = 12.  # m
 _ALONGSIDE_MIN_CLOSING = -0.5  # m/s. We are as fast as it, or faster
 # Fits ahead: it comes in far enough in front that matching its speed is all that is needed. No extra room is made.
-_FIT_GAP_NOW = 1.2  # s of our travel between us and it now
-_FIT_GAP_ON_ARRIVAL = 0.9  # s of our travel still left when it reaches our lane (we may be catching it meanwhile)
+_FIT_GAP_NOW = 10.  # m between us and it now
+_FIT_GAP_ON_ARRIVAL = 7.  # m (_MERGE_ROOM, about 1.5 car lengths) still left when it reaches our lane (we may be catching it meanwhile)
 # ...and if we are hardly catching it, nothing is done at all: the car's own cruise follows it once it is in front.
 # (2026-11-26 08:11: a car came in 41 m ahead at our speed and we dropped 4 mph for it.)
 _FIT_IGNORE_CLOSING = 2.  # m/s
@@ -197,6 +200,13 @@ _SIDE_FOLLOW_TIME = 8.  # s after the last real trigger. A vehicle that just dri
 _SIDE_FOLLOW_MAX_OFFSET = 5.  # m
 _SIDE_FOLLOW_MAX_FASTER = 2.  # m/s. It is pulling away; no room needed
 _SIDE_FOLLOW_MAX_AWAY = 0.3  # m/s sideways away from our path: it changed its mind
+_SIDE_FOLLOW_STOPPED_SPEED = 0.15  # m/s toward our path. Slower than this...
+_SIDE_FOLLOW_STOPPED_TIME = 0.8  # s ...for this long, while still outside our lane: it stopped in the next lane
+
+# --- Merge-intent network (merge_net.py): a learned judgment of whether a vehicle beside us is really coming over ---
+_NET_GATE = 0.25  # below this, a sideways move or a turn signal alone does not slow us (most phantom slowdowns)
+_NET_TRIGGER = 0.8  # at or above this, slow for it even before the hand-written rules see a clear move
+_NET_FOLLOW_DROP = 0.05  # already slowing for it, but the network is now this sure it is not coming: let go
 _DEBUG_SLOTS = 3
 
 _CLOSING_FILTER_TAU = 0.4  # s. Low-pass on the measured sideways speed
@@ -213,12 +223,12 @@ _SANE_ACCEL = 5.  # m/s^2
 # --- Timing ---
 _ENTER_TIME = 0.25  # s. A candidate must persist this long before we slow down
 _LOST_TIME = 0.5  # s. Candidate gone for this long: stop tracking it, start the hold timer
-_HOLD_TIME = 3.  # s. Keep the reduced speed this long after the vehicle is gone or has merged
+_HOLD_TIME = 1.  # s. Keep the reduced speed this long after the vehicle is gone or has merged
 _MAX_EVENT_TIME = 40.  # s. Hard cap on one slowdown, guards against a stuck false detection
 # Once the vehicle we slowed for is in our lane, the car's own cruise follows it (and that cruise can brake).
 # Asked for by the owner: let go right away so the gap closes, instead of holding the lower speed for 3 s.
 _MERGED_SLOWER_OK = 1.  # m/s. In front of us and no more than this much slower than us: let go at once
-_MERGED_HOLD_TIME = 1.5  # s. In front but slower: hold ITS speed (nothing lower) at most this long, then let go
+_MERGED_HOLD_TIME = 0.  # s. In front but slower: let go at once too; the car's own cruise follows it (owner, 2026-12-10)
 _COOLDOWN_TIME = 3.  # s. Quiet time after an event before a new one may start
 _REARM_TIME = 1.  # s. After an event, no candidate may be seen for this long before a new event
 _TIMEOUT_LOCKOUT_TIME = 30.  # s. Quiet time after an event that hit _MAX_EVENT_TIME
@@ -227,8 +237,11 @@ _FAULT_ALERT_TIME = 5.  # s. How long the fault alert is requested
 
 # --- How much to slow ---
 _SPEED_MARGIN = 0.5  # m/s. Aim this far below the merging vehicle's speed
-_GAP_EXTRA_V = [3., 1.5, 0.]  # m/s. Extra slowdown to open a gap while the vehicle is close
-_GAP_EXTRA_BP = [0.8, 1.5, 2.5]  # s. Time gap breakpoints for the above
+# Like a human driver letting someone in: make about a car and a half of room (our nose to its tail), no more.
+# Once it is in, the car's own cruise sets the following distance. (Asked for by the owner, 2026-12-10.)
+_MERGE_ROOM = 7.  # m, about 1.5 car lengths
+_GAP_EXTRA_V = [2., 0.]  # m/s. Extra slowdown while there is less room than that
+_GAP_EXTRA_BP = [2., _MERGE_ROOM]  # m
 _DEFAULT_MAX_DROP_MPH = 30
 _MAX_DROP_LIMITS_MPH = (5, 40)
 
@@ -267,9 +280,8 @@ class MergeCandidate:
       return self.v_lead + _SIDE_EARLY_DELTA
     if self.fits_ahead:
       return self.v_lead  # there is room already: just do not run up on it
-    # Make room: a little under its speed, lower still while it is close so the gap grows.
-    time_gap = self.dist / max(v_ego, 0.1)
-    return self.v_lead - _SPEED_MARGIN - float(np.interp(time_gap, _GAP_EXTRA_BP, _GAP_EXTRA_V))
+    # Make room: a little under its speed, lower still while it is closer than about 1.5 car lengths.
+    return self.v_lead - _SPEED_MARGIN - float(np.interp(self.dist, _GAP_EXTRA_BP, _GAP_EXTRA_V))
 
 
 class LeadTrack:
@@ -313,13 +325,17 @@ class SideTrack:
     self.closing_speed = 0.
     self.updated = False
     self.history: deque[float] = deque(maxlen=_FRAMES(_SIDE_CONVERGE_WINDOW) + 1)  # |offset|, one per model frame
+    self.still_frames = 0  # frames in a row it has not been coming toward our path
+    self.net_rows: deque = deque(maxlen=HIST_FRAMES)  # what the merge-intent network looks at, one row per model frame
 
   def update(self, dist: float, offset: float, dt: float) -> None:
     same = self.frames > 0 and dt > 0. and abs(dist - self.dist) < _SIDE_TRACK_JUMP_DIST and abs(offset - self.offset) < _TRACK_JUMP_OFFSET
     if not same:
       self.frames = 1
       self.closing_speed = 0.
+      self.still_frames = 0
       self.history.clear()
+      self.net_rows.clear()
     else:
       self.frames += 1
       raw = (abs(self.offset) - abs(offset)) / dt
@@ -328,6 +344,7 @@ class SideTrack:
     self.dist = dist
     self.offset = offset
     self.history.append(abs(offset))
+    self.still_frames = self.still_frames + 1 if self.closing_speed < _SIDE_FOLLOW_STOPPED_SPEED else 0
     self.updated = True
 
   @property
@@ -399,6 +416,9 @@ class SmartCruiseControlMerge:
     self.side_objects = 0
     self.follow_slot = -1
     self.follow_side = 1.
+    self.net = MergeNet.load()
+    self.use_net = False
+    self.net_probs: dict[int, float] = {}  # Vehicle Watch id -> merge-intent probability, this frame
     self.follow_frames = 0
     self.ready_frames = 0
     self.ready = False  # the set speed is being brought down to our own speed, nothing more
@@ -429,6 +449,7 @@ class SmartCruiseControlMerge:
     self.enabled = self.params.get_bool("SmartCruiseControlMerge")
     self.test_only = self.params.get_bool("SmartCruiseControlMergeTestOnly")
     self.both_sides = self.params.get_bool("SmartCruiseControlMergeBothSides")
+    self.use_net = self.net is not None and self.params.get_bool("SmartCruiseControlMergeNet")
     self.use_blinkers = self.params.get_bool("BlinkerWatch")
     try:
       max_drop_mph = float(self.params.get("SmartCruiseControlMergeMaxDrop", return_default=True))
@@ -636,6 +657,7 @@ class SmartCruiseControlMerge:
 
     for track in self.side_tracks.values():
       track.updated = False
+    self.net_probs = {}
     self._read_blinkers(points)
 
     max_dist = min(max(self.v_ego * _MAX_TIME_GAP, _MIN_MAX_DIST), _SIDE_MAX_DIST)
@@ -659,6 +681,10 @@ class SmartCruiseControlMerge:
       offset = -y_left - float(np.interp(dist, path_x, path_y))
       track = self.side_tracks.setdefault(slot, SideTrack())
       track.update(dist, offset, dt)
+      lat_left = float(getattr(point, 'latSpeed', 0.))
+      signal, signal_prob = int(getattr(point, 'signal', 0)), float(getattr(point, 'signalProb', 0.))
+      track.net_rows.append((offset, dist, v_rel, lat_left if math.isfinite(lat_left) else 0., signal,
+                             signal_prob if math.isfinite(signal_prob) else 0., self.v_ego))
 
       if slot == self.event_slot and self.state in ACTIVE_STATES and abs(offset) <= _SIDE_IN_PATH_OFFSET:
         self.merged_in, self.merged_v = True, v_obj  # the vehicle we slowed for is in our lane now
@@ -675,7 +701,6 @@ class SmartCruiseControlMerge:
 
       closing = self.v_ego - v_obj  # how fast we catch up with it
       # sideways speed toward our path from the direction alone (positive = coming our way); unchecked if not reported
-      lat_left = float(getattr(point, 'latSpeed', 0.))
       bearing_ok = (not bearing_speeds) or (_finite(lat_left) and (1. if offset > 0. else -1.) * lat_left > _SIDE_BEARING_TOWARD)
       converging = (abs(offset) < _SIDE_CONVERGE_MAX_OFFSET and dist < _SIDE_CONVERGE_MAX_DIST and
                     v_obj < self.v_ego + _SIDE_CONVERGE_MAX_FASTER and
@@ -688,7 +713,8 @@ class SmartCruiseControlMerge:
       # The vehicle we are already slowing for: stay with it while it is still next to us and not backing out.
       follow = (not converging and slot == self.follow_slot and self.follow_frames > 0 and self.state in ACTIVE_STATES and
                 offset * self.follow_side > 0. and abs(offset) < _SIDE_FOLLOW_MAX_OFFSET and dist < _SIDE_CONVERGE_MAX_DIST and
-                v_obj < self.v_ego + _SIDE_FOLLOW_MAX_FASTER and track.closing_speed > -_SIDE_FOLLOW_MAX_AWAY)
+                v_obj < self.v_ego + _SIDE_FOLLOW_MAX_FASTER and track.closing_speed > -_SIDE_FOLLOW_MAX_AWAY and
+                not (track.still_frames >= _FRAMES(_SIDE_FOLLOW_STOPPED_TIME) and abs(offset) > _SIDE_CONVERGE_MAX_OFFSET - 2.))
 
       # Turn signal seen on this vehicle. Sides: signal -1 = left, offset > 0 = it is on our right.
       seen = self.blinkers.get(slot)
@@ -699,6 +725,17 @@ class SmartCruiseControlMerge:
                  track.closing_speed > -_SIDE_FOLLOW_MAX_AWAY)
       if away_from_us:
         slow = False  # it is signalling out of the way (an exit, or further over): no reason to hang back for it
+
+      # Merge-intent network: does it look like this vehicle is really coming over?
+      net = False
+      if self.use_net:
+        p_net = self.net.predict(window_features(track.net_rows))
+        self.net_probs[slot] = p_net
+        if p_net < _NET_GATE:
+          converging = early = blinker = False  # the rules saw a move or a signal, but it does not look like a merge
+          follow = follow and p_net >= _NET_FOLLOW_DROP  # and stop following one it is now sure is not coming
+        net = (p_net >= _NET_TRIGGER and not converging and not follow and abs(offset) < _SIDE_CONVERGE_MAX_OFFSET and
+               dist < _SIDE_CONVERGE_MAX_DIST and v_obj < self.v_ego + _SIDE_CONVERGE_MAX_FASTER)
 
       # Its lane is ending (camera) and it is slower than us: it has to come over.
       side = 1. if offset > 0. else -1.
@@ -714,8 +751,12 @@ class SmartCruiseControlMerge:
         time_it_needs, pass_limit = time_to_lane, _PASS_MOVING_IN_MAX_TIME
       elif early:
         time_it_needs, pass_limit = time_to_lane, _PASS_MAX_TIME
+      elif net:
+        time_it_needs, pass_limit = (time_to_lane if track.closing_speed > 0.05 else _BLINKER_MOVE_TIME), _PASS_MAX_TIME
       elif blinker or lane_ending:
-        time_it_needs, pass_limit = min(_BLINKER_MOVE_TIME if blinker else float('inf'), lane_end_time), _PASS_MAX_TIME
+        signal_time = _BLINKER_WAIT_TIME if (blinker and v_obj < self.v_ego - _PASS_MIN_CLOSING and lane_end_time == float('inf')) \
+          else _BLINKER_MOVE_TIME
+        time_it_needs, pass_limit = min(signal_time if blinker else float('inf'), lane_end_time), _PASS_MAX_TIME
       else:
         time_it_needs, pass_limit = 0., 0.
       can_pass = time_to_pass < pass_limit and time_to_pass + _PASS_MARGIN < time_it_needs
@@ -723,18 +764,17 @@ class SmartCruiseControlMerge:
       cannot_wait = decel_to_wait > _WAIT_MAX_DECEL and abs(offset) > _WAIT_WIDE_OFFSET
       can_pass = can_pass or cannot_wait
       arrival = min(time_to_lane, _FIT_MAX_ARRIVAL_TIME)
-      fits_ahead = (dist / max(self.v_ego, 0.1) > _FIT_GAP_NOW and
-                    (dist - max(closing, 0.) * arrival) / max(self.v_ego, 0.1) > _FIT_GAP_ON_ARRIVAL)
+      fits_ahead = dist > _FIT_GAP_NOW and dist - max(closing, 0.) * arrival > _FIT_GAP_ON_ARRIVAL
       if fits_ahead and closing < _FIT_IGNORE_CLOSING:
         can_pass = True  # comes in ahead with room and we are not catching it: nothing to do
       if dist < _ALONGSIDE_DIST and closing > _ALONGSIDE_MIN_CLOSING:
         can_pass = True  # it is beside us
-      if can_pass and not follow and (converging or early or blinker or lane_ending):
+      if can_pass and not follow and (converging or early or blinker or lane_ending or net):
         # We are past before it gets here: keep our speed, it comes in behind us.
         self.passes += 1
         self.last_pass = (slot, dist, closing, time_to_pass, time_it_needs,
-                          5 if converging else 8 if early else 9 if blinker else 4)
-        converging = early = blinker = lane_ending = False
+                          5 if converging else 8 if early else 9 if blinker else 10 if net else 4)
+        converging = early = blinker = lane_ending = net = False
       elif (blinker or lane_ending) and v_obj < self.v_ego - _READY_MIN_SLOWER:
         self.ready_frames = _FRAMES(_READY_HOLD_TIME)
 
@@ -745,10 +785,10 @@ class SmartCruiseControlMerge:
       if closing > _EXIT_PEEL_MIN_SLOWER:
         slow_line[1. if offset > 0. else -1.].append((dist, abs(offset)))
 
-      if converging or slow or follow or early or blinker or lane_ending:
+      if converging or slow or follow or early or blinker or lane_ending or net:
         trigger = (TRIGGER_SIDE_CONVERGING if converging else TRIGGER_SIDE_FOLLOW if follow else
                    TRIGGER_SIDE_EARLY if early else TRIGGER_LANE_ENDING if lane_ending else
-                   TRIGGER_BLINKER if blinker else TRIGGER_SIDE_SLOW)
+                   TRIGGER_NET if net else TRIGGER_BLINKER if blinker else TRIGGER_SIDE_SLOW)
         candidate = MergeCandidate(dist, offset, track.closing_speed, v_obj, trigger, slot, fits_ahead)
         if trigger == TRIGGER_SIDE_SLOW:
           slow_candidates.append(candidate)  # decided below, once the whole line has been seen
@@ -769,7 +809,7 @@ class SmartCruiseControlMerge:
 
     # Remember which vehicle is moving in. Only a real sideways move starts or renews the follow-through.
     self.follow_frames = max(0, self.follow_frames - 1)
-    if best is not None and best.trigger == TRIGGER_SIDE_CONVERGING:
+    if best is not None and best.trigger in (TRIGGER_SIDE_CONVERGING, TRIGGER_NET):
       self.follow_slot = best.slot
       self.follow_side = 1. if best.offset > 0. else -1.
       self.follow_frames = _FRAMES(_SIDE_FOLLOW_TIME)

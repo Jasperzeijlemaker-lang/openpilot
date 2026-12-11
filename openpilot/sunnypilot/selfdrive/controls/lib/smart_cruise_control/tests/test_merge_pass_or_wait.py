@@ -36,8 +36,13 @@ class TestPassOrWait(Base):
     self.drive(3., dist=45., right=4.2, v_obj=V_EGO - 4., signal=LEFT)
     assert self.triggers == {TRIGGER_BLINKER} and self.scc.passes == 0
 
-  def test_car_in_the_next_lane_is_never_waved_off_because_we_are_too_fast(self):
-    # 20 m ahead, 22 mph slower, signalling in: the cruise cannot fix this, but it slows as much as it can
+  def test_much_slower_car_signalling_whose_lane_goes_on_is_passed(self):
+    # 20 m ahead, 22 mph slower, only signalling, its lane does not end: like a driver, keep going; it comes in behind us
+    self.drive(0.8, dist=20., right=3.6, v_obj=V_EGO - 10., signal=LEFT)
+    assert not self.triggers and self.scc.passes > 0
+
+  def test_same_car_whose_lane_is_ending_is_not_passed(self):
+    self.lane_ends()
     self.drive(0.8, dist=20., right=3.6, v_obj=V_EGO - 10., signal=LEFT)
     assert self.triggers and self.scc.passes == 0
 
@@ -85,15 +90,15 @@ class TestPassOrWait(Base):
       right -= 0.05
       assert not self.scc.ready and self.scc.output_v_target == V_CRUISE_UNSET
 
-  def test_car_moving_in_close_at_our_speed_still_gets_room(self):
-    self.drive(4., dist=35., right=3.8, v_obj=V_EGO, lat_speed=0.7)   # 1.1 s ahead of us: too tight to call it room
-    assert self.triggers & MOVING_IN
-    assert self.lowest < V_EGO - 0.4
+  def test_car_moving_in_35m_ahead_at_our_speed_already_has_room(self):
+    # More than 1.5 car lengths ahead and not slower: a driver just lets it in. Left to the car's own cruise.
+    self.drive(4., dist=35., right=3.8, v_obj=V_EGO, lat_speed=0.7)
+    assert not (self.triggers & MOVING_IN) and self.lowest >= V_EGO - 0.05
 
   def test_car_moving_in_close_and_slower_gets_room(self):
     self.drive(4., dist=30., right=3.8, v_obj=V_EGO - 4., lat_speed=0.7)
     assert self.triggers & MOVING_IN
-    assert self.lowest < V_EGO - 4. - 0.5        # below its speed, so the gap opens
+    assert V_EGO - 4. - 0.6 <= self.lowest <= V_EGO - 4. + 0.3   # down to its speed; no extra gap beyond 1.5 car lengths
 
   def test_car_beside_us_coming_off_a_ramp_into_the_next_lane_is_not_slowed_for(self):
     # recorded 2026-11-26 afternoon 08:12: tail 11 m ahead of our nose, 6 mph slower, from 7.8 m out to 3.2 m (the next lane)
@@ -126,21 +131,17 @@ class TestPassOrWait(Base):
       dist = max(6., dist + (v_obj - V_EGO) * DT_MDL)
     return log
 
-  def test_in_front_at_our_speed_lets_go_at_once(self):
+  def test_in_front_at_our_speed_with_room_needs_nothing(self):
     log = self.merge_in(V_EGO - 0.5)
-    active = [t for t, st, _, _ in log if st in (MergeState.slowing, MergeState.holding)]
-    entered = next(t for t, _, _, right in log if right <= 1.3)
-    assert active and min(active) < entered                 # it did slow for it while it was coming over
-    assert max(active) <= entered + 0.11                    # and let go within two frames of it being in our lane
-    assert all(out == V_CRUISE_UNSET for t, _, out, _ in log if t > entered + 0.11)
+    assert all(st == MergeState.enabled for _, st, _, _ in log)   # more than 1.5 car lengths of room: nothing to do
 
-  def test_in_front_but_slower_holds_its_speed_briefly_then_lets_go(self):
+  def test_in_front_but_slower_lets_go_as_soon_as_it_is_in(self):
     v_obj = V_EGO - 4.
     log = self.merge_in(v_obj, dist=55.)
     entered = next(t for t, _, _, right in log if right <= 1.3)
     held = [(t, out) for t, st, out, _ in log if st == MergeState.holding]
-    assert held and all(abs(out - v_obj) < 0.05 for _, out in held)          # its speed, nothing lower
-    assert max(t for t, _ in held) <= entered + 1.5 + 0.11                   # 1.5 s at most, not the 3 s of before
+    assert all(abs(out - v_obj) < 0.05 for _, out in held)                   # its speed, nothing lower
+    assert not held or max(t for t, _ in held) <= entered + 0.11             # let go as soon as it is in (owner, 2026-12-10)
     assert log[-1][1] == MergeState.enabled and log[-1][2] == V_CRUISE_UNSET
 
   def test_another_car_in_our_lane_does_not_end_the_slowdown(self):
@@ -156,7 +157,7 @@ class TestPassOrWait(Base):
       self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': far_ahead}, True, False, V_EGO, 0., V_EGO + 4.)
       assert self.scc.state == MergeState.slowing
 
-  def test_a_car_that_just_vanishes_still_gets_the_longer_hold(self):
+  def test_a_car_that_just_vanishes_gets_a_short_hold(self):
     self.drive(2.2, dist=30., right=3.8, v_obj=V_EGO - 3., lat_speed=0.7)
     assert self.scc.state == MergeState.slowing
     from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_vehicles, make_model, make_car_state
@@ -164,7 +165,7 @@ class TestPassOrWait(Base):
     for _ in range(int(6. / DT_MDL)):
       self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([])}, True, False, V_EGO, 0., V_EGO)
       held += self.scc.state == MergeState.holding
-    assert 2.8 / DT_MDL <= held <= 3.2 / DT_MDL
+    assert 0.8 / DT_MDL <= held <= 1.2 / DT_MDL
 
   # ----- brake warning -----
 

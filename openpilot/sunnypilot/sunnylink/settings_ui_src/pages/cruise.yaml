@@ -299,6 +299,14 @@ sections:
       - type: param
         key: SmartCruiseControlMerge
         equals: true
+    - key: SmartCruiseControlMergeNet
+      widget: toggle
+      title: Merge-Intent Network (test)
+      description: 'A small learned model looks at each vehicle beside you and judges how likely it is to come into your lane. Merge Assist only slows for a vehicle it thinks is really coming over, and can start a little earlier when it is sure. Off: the hand-written rules only.'
+      enablement:
+      - type: param
+        key: SmartCruiseControlMerge
+        equals: true
     - key: BlinkerWatch
       widget: toggle
       title: Blinker Detection
