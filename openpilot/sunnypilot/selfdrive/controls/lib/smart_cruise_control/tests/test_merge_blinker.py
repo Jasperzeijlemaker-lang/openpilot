@@ -129,7 +129,7 @@ class TestMergeBlinker:
 
   def test_a_real_move_over_still_wins_over_an_away_signal(self):
     # the signal says "away" but the vehicle is visibly coming into our lane: the movement is believed
-    self.drive(3., dist=45., right=3.6, v_obj=V_EGO - 2., signal=RIGHT, lat_speed=0.7)
+    self.drive(3., dist=45., right=3.6, v_obj=V_EGO - 4.5, signal=RIGHT, lat_speed=0.7)
     assert TRIGGER_SIDE_CONVERGING in self.triggers
 
   def test_signal_then_move_over_hands_on_to_the_normal_merge_rule(self):

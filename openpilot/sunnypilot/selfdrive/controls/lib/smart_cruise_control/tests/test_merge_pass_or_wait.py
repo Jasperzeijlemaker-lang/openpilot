@@ -59,11 +59,22 @@ class TestPassOrWait(Base):
       self.drive(4., dist=dist, right=3.8, v_obj=V_EGO - slower, lat_speed=0.7, v_cruise=V_EGO + 6.)
       assert not self.triggers and self.scc.output_v_target == V_CRUISE_UNSET and not self.scc.ready, dist
 
-  def test_car_moving_in_ahead_with_room_but_slower_gets_matched(self):
-    # Camera only acts on moves within 40 m, which at 70 mph is closer than 'room ahead', so a little gap is opened too
+  def test_car_moving_in_far_ahead_a_little_slower_is_left_to_the_cars_own_cruise(self):
+    # 38 m ahead, 7 mph slower: when it is in, there is still room for the stock cruise to match it gently.
+    # Real drivers mostly keep going here too (NGSIM: about 1 in 3 eased off early).
     self.drive(3., dist=38., right=3.8, v_obj=V_EGO - 3., lat_speed=0.7)
+    assert not (self.triggers & MOVING_IN) and self.lowest >= V_EGO - 0.05
+
+  def test_car_moving_in_closer_a_little_slower_gets_matched(self):
+    # 20 m ahead and 7 mph slower: by the time it is in, too little room is left to match it gently. Ease off now.
+    self.drive(3., dist=20., right=3.8, v_obj=V_EGO - 3., lat_speed=0.7)
     assert self.triggers & MOVING_IN
     assert V_EGO - 3. - 3.5 <= self.lowest <= V_EGO - 3. + 0.3   # about its speed, at most a few m/s under it
+
+  def test_car_moving_in_ahead_much_slower_gets_matched_even_with_room(self):
+    # 10 mph slower: always start before it arrives
+    self.drive(3., dist=38., right=3.8, v_obj=V_EGO - 4.5, lat_speed=0.7)
+    assert self.triggers & MOVING_IN
 
   def test_side_ghosts_beside_the_lane_do_nothing(self):
     # recorded 2026-11-26 16:02: a wall Vehicle Watch reports as objects doing 2 to 20 mph, 6 to 16 m ahead, drifting our way
@@ -109,10 +120,11 @@ class TestPassOrWait(Base):
       assert not self.triggers and self.scc.output_v_target == V_CRUISE_UNSET and not self.scc.brake_warning
     assert self.scc.passes > 0
 
-  def test_same_car_further_ahead_is_still_slowed_for(self):
+  def test_same_car_further_ahead_and_much_slower_is_still_slowed_for(self):
+    # (6 mph slower and settling into the next lane 30 m ahead is now left alone: there is room for the stock cruise)
     dist, right = 30., 7.8
     for _ in range(40):
-      dist = self.drive(0.1, dist=dist, right=right, v_obj=V_EGO - 2.7, v_cruise=V_EGO + 4.)
+      dist = self.drive(0.1, dist=dist, right=right, v_obj=V_EGO - 4.5, v_cruise=V_EGO + 4.)
       right = max(3.2, right - 0.12)
     assert self.triggers & MOVING_IN
 
@@ -148,7 +160,7 @@ class TestPassOrWait(Base):
     # a lead that has been in front of us all along must not be mistaken for the car that is moving in
     from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_vehicles, make_model, make_car_state
     lead = [(9, 60., 0.1, V_EGO)]
-    log = self.merge_in(V_EGO - 3., seconds=3.2, others=lead)
+    log = self.merge_in(V_EGO - 4.5, seconds=3.2, others=lead)
     assert log[-1][1] == MergeState.slowing and log[-1][3] > 1.3
     # Vehicle Watch drops the merging car for a moment and only the lead is left: still not "it is in front now"
     cs = make_car_state(False, V_EGO)
@@ -158,7 +170,7 @@ class TestPassOrWait(Base):
       assert self.scc.state == MergeState.slowing
 
   def test_a_car_that_just_vanishes_gets_a_short_hold(self):
-    self.drive(2.2, dist=30., right=3.8, v_obj=V_EGO - 3., lat_speed=0.7)
+    self.drive(2.2, dist=30., right=3.8, v_obj=V_EGO - 4.5, lat_speed=0.7)
     assert self.scc.state == MergeState.slowing
     from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.tests.test_merge_controller import make_vehicles, make_model, make_car_state
     cs, held = make_car_state(False, V_EGO), 0

@@ -124,6 +124,11 @@ _FIT_GAP_ON_ARRIVAL = 7.  # m (_MERGE_ROOM, about 1.5 car lengths) still left wh
 # ...and if we are hardly catching it, nothing is done at all: the car's own cruise follows it once it is in front.
 # (2026-11-26 08:11: a car came in 41 m ahead at our speed and we dropped 4 mph for it.)
 _FIT_IGNORE_CLOSING = 2.  # m/s
+# Catching it a bit faster than that is fine too while the room on arrival still has space for the stock cruise to match
+# its speed gently afterwards. Real drivers do the same: on US-101 and I-80 (NGSIM), when a car moved in 10-35 m ahead
+# that we were catching at 1.5-3 m/s, only about a third of drivers eased off before it crossed.
+_FIT_GENTLE_DECEL = 1.  # m/s2 the stock cruise may use once it is in front
+_FIT_MAX_CLOSING = 4.  # m/s (~9 mph). Catching it faster than this, we always start slowing before it arrives
 _FIT_MAX_ARRIVAL_TIME = 4.  # s. Do not look further ahead than this when working out the gap on arrival
 
 # Turn signals seen by Vehicle Watch (camera). A signal is a hint, not a move: it gives a head start, nothing more.
@@ -765,8 +770,9 @@ class SmartCruiseControlMerge:
       can_pass = can_pass or cannot_wait
       arrival = min(time_to_lane, _FIT_MAX_ARRIVAL_TIME)
       fits_ahead = dist > _FIT_GAP_NOW and dist - max(closing, 0.) * arrival > _FIT_GAP_ON_ARRIVAL
-      if fits_ahead and closing < _FIT_IGNORE_CLOSING:
-        can_pass = True  # comes in ahead with room and we are not catching it: nothing to do
+      room_after_matching = dist - max(closing, 0.) * arrival - max(closing, 0.) ** 2 / (2. * _FIT_GENTLE_DECEL)
+      if fits_ahead and (closing < _FIT_IGNORE_CLOSING or (closing < _FIT_MAX_CLOSING and room_after_matching > _FIT_GAP_ON_ARRIVAL)):
+        can_pass = True  # comes in ahead with room, and the cruise can match its speed gently once it is in: nothing to do
       if dist < _ALONGSIDE_DIST and closing > _ALONGSIDE_MIN_CLOSING:
         can_pass = True  # it is beside us
       if can_pass and not follow and (converging or early or blinker or lane_ending or net):
