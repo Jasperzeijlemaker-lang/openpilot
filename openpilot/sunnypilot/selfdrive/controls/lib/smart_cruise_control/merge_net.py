@@ -8,7 +8,8 @@ is always on our right:
 A small fully connected network (160 -> 48 -> 24 -> 1, about 9 thousand numbers) in plain numpy: no extra libraries on
 the comma 4, well under a millisecond per vehicle.
 
-Trained on comma2k19 highway video with labels from where each vehicle really went, corrected by the owner's reviews.
+Trained on comma2k19 highway video (car A) with labels from where each vehicle really went, corrected by the owner's reviews
+(round 1: 21 clips). Tested against what the driver did on car B, which it never saw.
 The same window_features() is used for training and on the car, so the two can never drift apart.
 """
 import os

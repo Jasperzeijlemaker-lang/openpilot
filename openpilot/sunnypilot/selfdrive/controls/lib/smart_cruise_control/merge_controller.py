@@ -204,7 +204,7 @@ _SIDE_FOLLOW_STOPPED_SPEED = 0.15  # m/s toward our path. Slower than this...
 _SIDE_FOLLOW_STOPPED_TIME = 0.8  # s ...for this long, while still outside our lane: it stopped in the next lane
 
 # --- Merge-intent network (merge_net.py): a learned judgment of whether a vehicle beside us is really coming over ---
-_NET_GATE = 0.25  # below this, a sideways move or a turn signal alone does not slow us (most phantom slowdowns)
+_NET_GATE = 0.35  # below this, a sideways move or a turn signal alone does not slow us (most phantom slowdowns)
 _NET_TRIGGER = 0.8  # at or above this, slow for it even before the hand-written rules see a clear move
 _NET_FOLLOW_DROP = 0.05  # already slowing for it, but the network is now this sure it is not coming: let go
 _DEBUG_SLOTS = 3
