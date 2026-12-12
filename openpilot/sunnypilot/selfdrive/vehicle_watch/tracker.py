@@ -65,14 +65,16 @@ class CameraModel:
   width: int
   height: int
   focal: float
-  rpy: tuple = (0.0, 0.0, 0.0)     # calibration roll/pitch/yaw
+  rpy: tuple = (0.0, 0.0, 0.0)     # calibration roll/pitch/yaw (device from road, extrinsicsCalibration.rpyCalib)
   height_m: float = CAMERA_HEIGHT
+  cam_from_device_rpy: tuple = (0.0, 0.0, 0.0)   # the wide camera's small tilt from the device (wideFromDeviceEuler); 0 for narrow
 
   def __post_init__(self):
     k_inv = np.array([[1 / self.focal, 0, -self.width / 2 / self.focal],
                       [0, 1 / self.focal, -self.height / 2 / self.focal],
                       [0, 0, 1]])
-    self._ray = rot_from_euler(*self.rpy).T @ _DEVICE_FROM_VIEW @ k_inv
+    self._cam_from_road = rot_from_euler(*self.cam_from_device_rpy) @ rot_from_euler(*self.rpy)
+    self._ray = self._cam_from_road.T @ _DEVICE_FROM_VIEW @ k_inv
 
   def ground_point(self, u: float, v: float) -> tuple[float, float] | None:
     """Pixel -> (x forward, y right) on the road, in metres from the camera. None at or above the horizon."""
@@ -83,7 +85,7 @@ class CameraModel:
     return float(s * d[0]), float(s * d[1])
 
   def horizon_row(self) -> float:
-    dev = rot_from_euler(*self.rpy) @ np.array([1000.0, 0.0, self.height_m])
+    dev = self._cam_from_road @ np.array([1000.0, 0.0, self.height_m])
     view = _DEVICE_FROM_VIEW.T @ dev
     return float(self.focal * view[1] / view[2] + self.height / 2)
 

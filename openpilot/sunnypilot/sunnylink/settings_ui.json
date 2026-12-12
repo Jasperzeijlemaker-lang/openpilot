@@ -1111,6 +1111,19 @@
                   ]
                 },
                 {
+                  "key": "VehicleWatchWideCamera",
+                  "widget": "toggle",
+                  "title": "Use the Wide Camera",
+                  "description": "Also look for vehicles with the wide road camera, which sees cars close beside you that the narrow camera cannot. Uses more of the device's processing. Takes effect on the next drive.",
+                  "enablement": [
+                    {
+                      "type": "param",
+                      "key": "SmartCruiseControlMerge",
+                      "equals": true
+                    }
+                  ]
+                },
+                {
                   "key": "BlinkerWatch",
                   "widget": "toggle",
                   "title": "Blinker Detection",

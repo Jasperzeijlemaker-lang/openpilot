@@ -301,6 +301,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SmartCruiseControlMergeBothSides", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"SmartCruiseControlMergeMaxDrop", {PERSISTENT | BACKUP, INT, "30"}},
     {"SmartCruiseControlMergeNet", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"VehicleWatchWideCamera", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"SmartCruiseControlMergeTestOnly", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"SmartCruiseControlVision", {PERSISTENT | BACKUP, BOOL, "0"}},
 

@@ -82,6 +82,12 @@ class CruiseLayout(Widget):
                      "Off: the hand-written rules only."),
       param="SmartCruiseControlMergeNet")
 
+    self.vehicle_watch_wide_toggle = toggle_item_sp(
+      title=tr("Merge: Use the Wide Camera"),
+      description=tr("Also look for vehicles with the wide road camera, which sees cars close beside you that the narrow camera " +
+                     "cannot. Uses more of the device's processing. Takes effect on the next drive."),
+      param="VehicleWatchWideCamera")
+
     self.scc_merge_max_drop = option_item_sp(
       title=tr("Merge: Max Speed Reduction (mph)"),
       param="SmartCruiseControlMergeMaxDrop",
@@ -127,6 +133,7 @@ class CruiseLayout(Widget):
       self.scc_merge_test_toggle,
       self.scc_merge_both_sides_toggle,
       self.scc_merge_net_toggle,
+      self.vehicle_watch_wide_toggle,
       self.scc_merge_max_drop,
       self.accel_boost_toggle,
       self.custom_acc_toggle,

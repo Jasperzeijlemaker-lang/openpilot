@@ -8,8 +8,12 @@ See the LICENSE.md file in the root directory for more details.
 Vehicle Watch: finds the vehicles around us with the road camera only (no radar), tracks them, reads their turn
 signals, and publishes them as cameraVehiclesSP for Smart Cruise Control - Merge and Exit Watch.
 
-road camera -> YOLOX-nano vehicle boxes (~10 a second) -> VehicleTracker (distance, sideways position, speed,
-turn signal) -> cameraVehiclesSP (every camera frame)
+narrow road camera -> YOLOX-nano vehicle boxes (~10 a second) -> VehicleTracker (distance, sideways position, speed,
+turn signal) \
+                                                                                    CameraFusion -> cameraVehiclesSP
+wide road camera (cars close beside us) -> YOLOX-nano (~10 a second, between the narrow runs) -> VehicleTracker /
+
+The wide camera can be turned off with the VehicleWatchWideCamera setting (takes effect on the next drive).
 
 This process never touches speed or steering. It is optional: if it stops, Merge Assist sees no vehicles beside us
 (it still has the driving model's own leads) and everything else keeps running.
@@ -29,6 +33,7 @@ STATS_EVERY = 60.0      # s between "still running" lines
 MAX_FRAME_GAP = 2       # frames; more than this missing and the tracks are thrown away
 IDLE_SLEEP = 0.05
 FOCAL_BY_WIDTH = {1928: 2648.0, 1344: 1141.5}   # narrow road camera: comma 3/3X (AR0231/OX03C10), comma 4 (OS04C10)
+WIDE_FOCAL_BY_WIDTH = {1928: 567.0, 1344: 567.0 / 4 * 3}   # wide road camera, as common/transformations/camera.py has it
 REPORT_EVERY = 1.0      # s between small-log lines for a vehicle that keeps signalling
 
 
@@ -109,12 +114,18 @@ def run() -> None:
   from openpilot.cereal.visionipc import VisionStreamType
   from msgq.visionipc import VisionIpcClient
   from openpilot.common.params import Params
+  from openpilot.sunnypilot.selfdrive.vehicle_watch.fusion import CameraFusion
   from openpilot.sunnypilot.selfdrive.vehicle_watch.tracker import CameraModel, VehicleTracker
 
   params = Params()
   sm = messaging.SubMaster(['carState', 'extrinsicsCalibration'])
   pm = messaging.PubMaster(['cameraVehiclesSP'])
   client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_NARROW_ROAD, True)
+  use_wide = params.get_bool("VehicleWatchWideCamera")
+  client_w = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD, True) if use_wide else None
+  tracker_w: VehicleTracker | None = None
+  boxes_w: list = []
+  fusion = CameraFusion()
   cloudlog.event("vehicle_watch", error=True, what="started")   # error=True routes the line into the small logs
 
   path = ensure_model()
@@ -132,7 +143,10 @@ def run() -> None:
         if not client.connect(False):
           time.sleep(0.2)
           continue
-        tracker = None
+        tracker = tracker_w = None
+        fusion.reset()
+      if client_w is not None and not client_w.is_connected():
+        client_w.connect(False)
       buf = client.recv()
       if buf is None:
         time.sleep(IDLE_SLEEP)
@@ -142,6 +156,9 @@ def run() -> None:
       frame_id = int(client.frame_id)
       if tracker is not None and last_frame_id is not None and not 0 < frame_id - last_frame_id <= MAX_FRAME_GAP:
         tracker.reset()
+        if tracker_w is not None:
+          tracker_w.reset()
+        fusion.reset()
       last_frame_id = frame_id
 
       vehicles = []
@@ -159,7 +176,25 @@ def run() -> None:
           fresh = frames % DETECT_EVERY == 0
           if fresh:
             boxes = [(d.x0, d.y0, d.x1, d.y1) for d in detector.detect(y, uv, cam.horizon_row())]
-          vehicles = tracker.update(t0, boxes, float(sm['carState'].vEgo), y, uv, new_boxes=fresh)
+          v_ego = float(sm['carState'].vEgo)
+          vehicles = tracker.update(t0, boxes, v_ego, y, uv, new_boxes=fresh)
+
+          # wide camera: the detector runs on the frames the narrow one skips
+          vehicles_w = []
+          buf_w = client_w.recv() if client_w is not None and client_w.is_connected() else None
+          focal_w = WIDE_FOCAL_BY_WIDTH.get(int(buf_w.width)) if buf_w is not None else None
+          if focal_w is not None:
+            wide_euler = tuple(cal.wideFromDeviceEuler) if len(cal.wideFromDeviceEuler) == 3 else (0., 0., 0.)
+            cam_w = CameraModel(int(buf_w.width), int(buf_w.height), focal_w, rpy, cam.height_m, wide_euler)
+            if tracker_w is None:
+              tracker_w = VehicleTracker(cam_w)
+            tracker_w.set_camera(cam_w)
+            yw, uvw = planes_from_buf(buf_w)
+            fresh_w = not fresh
+            if fresh_w:
+              boxes_w = [(d.x0, d.y0, d.x1, d.y1) for d in detector.detect(yw, uvw, cam_w.horizon_row())]
+            vehicles_w = tracker_w.update(t0, boxes_w, v_ego, yw, uvw, new_boxes=fresh_w)
+          vehicles = fusion.update(t0, vehicles, vehicles_w)   # always, so ids do not change when the wide camera comes and goes
 
       msg = messaging.new_message('cameraVehiclesSP')
       fill_message(msg, vehicles, frame_id, detector is not None)
@@ -186,13 +221,15 @@ def run() -> None:
       if now - last_stats > STATS_EVERY:
         cloudlog.event("vehicle_watch", error=True, what="stats", frames=frames, ms_per_frame=round(1000. * spent / max(frames, 1), 2),
                        vehicles=len(vehicles), signals_seen=signals_seen, errors=errors, detector=detector is not None,
+                       wide=tracker_w is not None,
                        merge=params.get_bool("SmartCruiseControlMerge"))
         frames, spent, last_stats = 0, 0., now
     except Exception:
       errors += 1
       if errors <= 5:
         cloudlog.exception("vehicle_watch error")
-      tracker = None
+      tracker = tracker_w = None
+      fusion.reset()
       time.sleep(1.0)
 
 
