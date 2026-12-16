@@ -57,17 +57,28 @@ def ensure_model(path: str = MODEL_PATH) -> str | None:
     return None
 
 
+def _onnx_runner(path: str):
+  """tinygrad's ONNX runner. The device has no `onnx` package (openpilot 1.0's tinygrad reads ONNX files itself),
+  so try that first. The fork 1.0 drive log showed "No module named 'onnx'" and Vehicle Watch saw nothing."""
+  try:
+    from tinygrad.nn.onnx import OnnxRunner   # openpilot 1.0 tinygrad: takes the file path, no onnx package
+    return OnnxRunner(path)
+  except ImportError:
+    pass
+  import onnx
+  try:
+    from tinygrad.frontend.onnx import OnnxRunner
+  except ImportError:
+    from extra.onnx import OnnxRunner   # older tinygrad layout
+  return OnnxRunner(onnx.load(path))
+
+
 def load_detector(path: str):
   """tinygrad (on the device) first, onnxruntime as a fallback (PC, replay)."""
   from openpilot.sunnypilot.selfdrive.vehicle_watch.detector import VehicleDetector
   try:
-    import onnx
     from tinygrad import Tensor, TinyJit
-    try:
-      from tinygrad.frontend.onnx import OnnxRunner
-    except ImportError:
-      from extra.onnx import OnnxRunner   # older tinygrad layout
-    runner = OnnxRunner(onnx.load(path))
+    runner = _onnx_runner(path)
 
     @TinyJit
     def _run(x):
