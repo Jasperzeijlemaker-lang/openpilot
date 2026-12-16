@@ -151,7 +151,7 @@ def _seam_layout():
 def _join(boxes, scores=None):
   b = np.array(boxes, dtype=np.float32)
   sc = np.array(scores or [0.8] * len(boxes), dtype=np.float32)
-  out_b, out_s, out_c = join_seam(b, sc, np.full(len(boxes), 2), _seam_layout())
+  out_b, _out_s, _out_c = join_seam(b, sc, np.full(len(boxes), 2), _seam_layout())
   return sorted(tuple(int(v) for v in x) for x in out_b)
 
 

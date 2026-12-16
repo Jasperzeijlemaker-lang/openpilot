@@ -542,7 +542,19 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   }
 }
 
-struct CameraVehiclesSP @0xcb9fd56c7057593a {
+struct GpsLocationSP @0xcb9fd56c7057593a {
+  latitude @0 :Float64;
+  longitude @1 :Float64;
+  speed @2 :Float32;
+  bearingDeg @3 :Float32;
+  horizontalAccuracy @4 :Float32;  # m
+  bearingAccuracyDeg @5 :Float32;
+  hasFix @6 :Bool;
+  gpsOK @7 :Bool;  # a raw fix arrived in the last 2 s
+  fused @8 :Bool;  # false while passing the raw fix through
+}
+
+struct CameraVehiclesSP @0xc2243c65e0340384 {
   # Vehicles around us seen by the road camera only (Vehicle Watch). No radar.
   frameId @0 :UInt32;
   detectorOk @1 :Bool;
@@ -560,8 +572,6 @@ struct CameraVehiclesSP @0xcb9fd56c7057593a {
   }
 }
 
-struct CustomReserved11 @0xc2243c65e0340384 {
-}
 
 struct CustomReserved12 @0x9ccdc8676701b412 {
 }

@@ -793,14 +793,14 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
 
   def test_target_is_close_to_the_merging_cars_speed(self):
     # 46 mph car, 38 m ahead (plenty of room): aim at its speed.
-    states, triggers, targets = self.run_phases([(2., 0.), (2., 0.75)])
+    _states, _triggers, targets = self.run_phases([(2., 0.), (2., 0.75)])
     low = min(t for t in targets if t != V_CRUISE_UNSET)
     assert 45 * CV.MPH_TO_MS < low <= 46.05 * CV.MPH_TO_MS
 
   def test_follow_lets_go_when_a_car_stops_in_the_next_lane(self):
     # CARLA 2026-12-10: it came over from two lanes out and stopped in the lane next to ours. We kept slowing ~5 s.
     v = 56 * CV.MPH_TO_MS
-    states, triggers, targets = self.run_phases([(1., 0.), (3., 0.9), (6., 0.)], v_obj=v - 4.5, v_ego=v, dist=45., right=6.0)
+    states, _triggers, _targets = self.run_phases([(1., 0.), (3., 0.9), (6., 0.)], v_obj=v - 4.5, v_ego=v, dist=45., right=6.0)
     assert self.count_events(states) >= 1                       # it did react while the car was coming over
     stopped = int(4. / DT_MDL)
     let_go = next(i for i in range(stopped, len(states)) if states[i] == MergeState.enabled)
@@ -810,12 +810,12 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
   def test_follow_lets_go_of_a_car_that_stays_beside_us(self):
     # It moved toward us once, then just drives along in its lane. Do not hold the speed down for ever.
     v = 56 * CV.MPH_TO_MS
-    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.75), (_SIDE_FOLLOW_TIME + _HOLD_TIME + 4., 0.)], v_obj=v - 4.5, v_ego=v, dist=40.)
+    states, _triggers, _targets = self.run_phases([(2., 0.), (1.5, 0.75), (_SIDE_FOLLOW_TIME + _HOLD_TIME + 4., 0.)], v_obj=v - 4.5, v_ego=v, dist=40.)
     assert self.count_events(states) == 1
     assert states[-1] == MergeState.enabled
 
   def test_follow_lets_go_when_the_car_backs_out(self):
-    states, triggers, targets = self.run_phases([(2., 0.), (1.5, 0.75), (1., 0.), (2.5, -0.8), (_HOLD_TIME + 1., 0.)])
+    states, triggers, _targets = self.run_phases([(2., 0.), (1.5, 0.75), (1., 0.), (2.5, -0.8), (_HOLD_TIME + 1., 0.)])
     assert self.count_events(states) == 1
     assert states[-1] == MergeState.enabled
     # following stopped soon after it started moving away
@@ -824,7 +824,7 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
 
   def test_follow_never_starts_an_event(self):
     # A car driving beside us with no sideways move must never be "followed".
-    states, triggers, targets = self.run_phases([(15., 0.)], right=3.4)
+    states, triggers, _targets = self.run_phases([(15., 0.)], right=3.4)
     assert self.count_events(states) == 0 and TRIGGER_SIDE_FOLLOW not in triggers
 
   def test_follow_does_not_stick_to_a_reused_id(self):
@@ -847,7 +847,7 @@ class TestSmartCruiseControlMerge(OpenpilotTestCase):
   def test_target_eases_to_the_cars_speed_once_it_is_in(self):
     # With room ahead we aim at its speed while it moves in, and let go as soon as it is in our lane.
     v_obj = 46 * CV.MPH_TO_MS
-    states, triggers, targets = self.run_phases([(2., 0.), (5., 0.7), (2., 0.)], v_obj=v_obj)
+    states, _triggers, targets = self.run_phases([(2., 0.), (5., 0.7), (2., 0.)], v_obj=v_obj)
     assert self.count_events(states) == 1
     slowing = [t for s, t in zip(states, targets, strict=True) if s == MergeState.slowing]
     holding = [t for s, t in zip(states, targets, strict=True) if s == MergeState.holding]

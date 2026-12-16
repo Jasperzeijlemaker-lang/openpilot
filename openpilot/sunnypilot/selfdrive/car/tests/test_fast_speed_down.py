@@ -9,6 +9,7 @@ from opendbc.car.hyundai import hyundaicanfd
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons
 from opendbc.sunnypilot.car.hyundai.icbm import IntelligentCruiseButtonManagementInterface as Stock
 from openpilot.sunnypilot.selfdrive.car import fast_speed_down as fsd
+import itertools
 
 
 class FakeParams:
@@ -66,7 +67,7 @@ class TestFastSpeedDown:
     stock, fast = presses(stock_method, Buttons.SET_DECEL), presses(fast_method(), Buttons.SET_DECEL)
     assert 1.8 < len(fast) / len(stock) < 2.2
     assert 4.3 < len(stock) / 3. < 5.0 and 8.3 < len(fast) / 3. < 9.0        # presses a second
-    gaps = [b[0] - a[0] for a, b in zip(fast, fast[1:], strict=False)]
+    gaps = [b[0] - a[0] for a, b in itertools.pairwise(fast)]
     assert min(gaps) >= 0.1                                                   # never closer together than 0.1 s
 
   def test_each_press_is_the_same_message_as_stock(self, stock_method):
