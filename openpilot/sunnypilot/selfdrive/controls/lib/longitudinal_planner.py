@@ -88,7 +88,7 @@ class LongitudinalPlannerSP:
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
-    if self.source == LongitudinalPlanSource.sccModel and not self.scc.model_speed.wants_stop:
+    if self.source == LongitudinalPlanSource.sccModel and self.scc.model_speed.slowing and not self.scc.model_speed.wants_stop:
       self.events_sp.add(EventNameSP.modelSpeedSlowing)
     return self.output_v_target, self.output_a_target
 

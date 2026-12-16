@@ -1035,7 +1035,7 @@
               "key": "SmartCruiseControlModelSpeed",
               "widget": "toggle",
               "title": "Model Speed (Alpha)",
-              "description": "When the driving model plans to go slower than you are going, lower the cruise speed with the cruise buttons. It never raises the speed, leaves following the car ahead to the stock cruise, and cannot stop the car: you will be told to brake if the model wants to stop.",
+              "description": "The driving model picks the speed: it slows for curves, merging cars and traffic and speeds back up after, using the cruise buttons. Never above your set speed. The stock cruise still keeps the gap to the car ahead, and cannot stop the car: you will be told to brake if the model wants to stop for a red light or stop sign.",
               "visibility": [
                 {
                   "type": "capability",

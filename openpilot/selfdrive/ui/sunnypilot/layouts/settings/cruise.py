@@ -59,9 +59,9 @@ class CruiseLayout(Widget):
 
     self.scc_model_speed_toggle = toggle_item_sp(
       title=tr("Smart Cruise Control - Model Speed (Alpha)"),
-      description=tr("When the driving model plans to go slower than you are going, lower the cruise speed with the cruise buttons. " +
-                     "It never raises the speed, leaves following the car ahead to the stock cruise, and cannot stop the car: " +
-                     "you will be told to brake if the model wants to stop."),
+      description=tr("The driving model picks the speed: it slows for curves, merging cars and traffic and speeds back up after, using the cruise buttons. " +
+                     "Never above your set speed. The stock cruise still keeps the gap to the car ahead, and cannot stop the car: " +
+                     "you will be told to brake if the model wants to stop for a red light or stop sign."),
       param="SmartCruiseControlModelSpeed")
 
     self.scc_merge_toggle = toggle_item_sp(
