@@ -451,7 +451,7 @@ class SmartCruiseControlMerge:
   # ----- settings -----
 
   def _read_params(self) -> None:
-    self.enabled = self.params.get_bool("SmartCruiseControlMerge")
+    self.enabled = bool(self.params.get("SmartCruiseControlMerge", return_default=True))
     self.test_only = self.params.get_bool("SmartCruiseControlMergeTestOnly")
     self.both_sides = self.params.get_bool("SmartCruiseControlMergeBothSides")
     self.use_net = self.net is not None and self.params.get_bool("SmartCruiseControlMergeNet")

@@ -222,7 +222,7 @@ def run() -> None:
         cloudlog.event("vehicle_watch", error=True, what="stats", frames=frames, ms_per_frame=round(1000. * spent / max(frames, 1), 2),
                        vehicles=len(vehicles), signals_seen=signals_seen, errors=errors, detector=detector is not None,
                        wide=tracker_w is not None,
-                       merge=params.get_bool("SmartCruiseControlMerge"))
+                       merge=bool(params.get("SmartCruiseControlMerge", return_default=True)))
         frames, spent, last_stats = 0, 0., now
     except Exception:
       errors += 1

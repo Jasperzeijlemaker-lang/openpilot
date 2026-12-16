@@ -167,7 +167,8 @@ class UIStateSP:
     CP_SP_bytes = self.params.get("CarParamsSPPersistent")
     if CP_SP_bytes is not None:
       self.CP_SP = messaging.log_from_bytes(CP_SP_bytes, custom.CarParamsSP)
-      self.has_icbm = self.CP_SP.intelligentCruiseButtonManagementAvailable and self.params.get_bool("IntelligentCruiseButtonManagement")
+      self.has_icbm = self.CP_SP.intelligentCruiseButtonManagementAvailable and \
+                      bool(self.params.get("IntelligentCruiseButtonManagement", return_default=True))
 
     self._enforce_constraints()
     source = get_active_source(chestnut=self.chestnut_present, chestnut_active=self.chestnut_active,
@@ -247,11 +248,11 @@ class UIStateSP:
         self.params.remove("IntelligentCruiseButtonManagement")
         self.has_icbm = False
     else:
-      self.params.remove("IntelligentCruiseButtonManagement")
+      # No car params yet: don't know, so don't clear the setting (it would switch ICBM off at the next drive)
       self.has_icbm = False
 
     # Cruise features requiring longitudinal or ICBM
-    if not (has_long or self.has_icbm):
+    if self.CP_SP is not None and not (has_long or self.has_icbm):
       self.params.remove("CustomAccIncrementsEnabled")
       self.params.remove("SmartCruiseControlVision")
       self.params.remove("SmartCruiseControlMap")

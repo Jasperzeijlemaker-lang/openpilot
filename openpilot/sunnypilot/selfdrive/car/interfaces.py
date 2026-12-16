@@ -51,7 +51,9 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
   if params is None:
     params = Params()
 
-  icbm_enabled = params.get_bool("IntelligentCruiseButtonManagement")
+  # A missing key means "never chosen", so use the default. The UI clears this key while it has no
+  # car params yet (fresh install, or old params from an unrecognized car), which used to turn ICBM off.
+  icbm_enabled = bool(params.get("IntelligentCruiseButtonManagement", return_default=True))
   if icbm_enabled and CP_SP.intelligentCruiseButtonManagementAvailable and not CP.openpilotLongitudinalControl:
     CP_SP.pcmCruiseSpeed = False
 

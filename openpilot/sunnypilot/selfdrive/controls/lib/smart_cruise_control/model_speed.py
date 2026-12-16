@@ -45,7 +45,7 @@ class SmartCruiseControlModelSpeed:
   def __init__(self):
     self.params = Params()
     self.frame = -1
-    self.enabled = self.params.get_bool(PARAM)
+    self.enabled = bool(self.params.get(PARAM, return_default=True))
     self.active = False
     self.slowing = False
     self.wants_stop = False
@@ -94,7 +94,7 @@ class SmartCruiseControlModelSpeed:
              v_cruise_setpoint: float) -> None:
     self.frame += 1
     if self.frame % int(1. / DT_MDL) == 0:
-      self.enabled = self.params.get_bool(PARAM)
+      self.enabled = bool(self.params.get(PARAM, return_default=True))
 
     if not self.enabled or not long_enabled or long_override or v_ego < MIN_V_EGO:
       self.reset()
