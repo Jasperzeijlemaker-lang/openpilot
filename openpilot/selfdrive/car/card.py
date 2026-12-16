@@ -24,6 +24,7 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.car.same_hardware import same_hardware_platform
 
 REPLAY = "REPLAY" in os.environ
 
@@ -111,6 +112,13 @@ class Car:
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,
                         fixed_fingerprint, init_params_list_sp, is_release_sp)
+      if self.CI.CP.carFingerprint == "MOCK" and not fixed_fingerprint:
+        # Not recognized. A newer model year of a supported car with the same hardware? (e.g. a 2025 Ioniq 6)
+        same_hw = same_hardware_platform(self.CI.CP.carFw)
+        if same_hw is not None:
+          cloudlog.warning(f"Not recognized, but the firmware is {same_hw} hardware: using that platform")
+          self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,
+                            same_hw, init_params_list_sp, is_release_sp)
       sunnypilot_interfaces.setup_interfaces(self.CI, self.params)
       self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP, self.CI.CP_SP)
       self.CP = self.CI.CP
