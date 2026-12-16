@@ -241,6 +241,22 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, 1.),
   },
 
+  EventNameSP.modelSpeedStop: {
+    ET.WARNING: Alert(
+      "BRAKE: driving model wants to stop",
+      "Cruise cannot stop the car",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 1.),
+  },
+
+  EventNameSP.modelSpeedSlowing: {
+    ET.WARNING: Alert(
+      "Driving model is slowing the cruise",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, 1.),
+  },
+
   EventNameSP.mergeAssistSlowing: {
     ET.WARNING: Alert(
       "Slowing for merging vehicle",

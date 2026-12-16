@@ -1032,6 +1032,26 @@
               ]
             },
             {
+              "key": "SmartCruiseControlModelSpeed",
+              "widget": "toggle",
+              "title": "Model Speed (Alpha)",
+              "description": "When the driving model plans to go slower than you are going, lower the cruise speed with the cruise buttons. It never raises the speed, leaves following the car ahead to the stock cruise, and cannot stop the car: you will be told to brake if the model wants to stop.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "has_icbm",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "param",
+                  "key": "IntelligentCruiseButtonManagement",
+                  "equals": true
+                }
+              ]
+            },
+            {
               "key": "SmartCruiseControlMerge",
               "widget": "toggle",
               "title": "Merge (Alpha)",

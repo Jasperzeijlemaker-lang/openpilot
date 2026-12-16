@@ -349,6 +349,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     sccMap @2;
     speedLimitAssist @3;
     sccMerge @4;
+    sccModel @5;
   }
 
   struct E2eAlerts {
@@ -408,6 +409,8 @@ struct OnroadEventSP @0xda96579883444c35 {
     mergeAssistFault @28;
     exitWatchTest @29;
     mergeAssistBrake @30;
+    modelSpeedSlowing @31;
+    modelSpeedStop @32;
   }
 }
 

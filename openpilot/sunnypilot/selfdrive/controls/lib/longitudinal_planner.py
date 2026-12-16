@@ -66,6 +66,8 @@ class LongitudinalPlannerSP:
       self.events_sp.add(EventNameSP.mergeAssistTest if self.scc.merge.test_only else EventNameSP.mergeAssistSlowing)
     elif self.scc.exit_watch.split:
       self.events_sp.add(EventNameSP.exitWatchTest)
+    if self.scc.model_speed.wants_stop:
+      self.events_sp.add(EventNameSP.modelSpeedStop)
 
     # Speed Limit Resolver
     self.resolver.update(v_ego, sm)
@@ -80,11 +82,14 @@ class LongitudinalPlannerSP:
       LongitudinalPlanSource.sccVision: (self._vision_v_target(), self.scc.vision.output_a_target),
       LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
       LongitudinalPlanSource.sccMerge: (self.scc.merge.output_v_target, self.scc.merge.output_a_target),
+      LongitudinalPlanSource.sccModel: (self.scc.model_speed.output_v_target, self.scc.model_speed.output_a_target),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
     }
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
+    if self.source == LongitudinalPlanSource.sccModel and not self.scc.model_speed.wants_stop:
+      self.events_sp.add(EventNameSP.modelSpeedSlowing)
     return self.output_v_target, self.output_a_target
 
   def update(self, sm: messaging.SubMaster) -> None:

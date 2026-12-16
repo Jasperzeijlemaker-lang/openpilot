@@ -57,6 +57,13 @@ class CruiseLayout(Widget):
       description=tr("Use map data to estimate the appropriate speed to drive through turns ahead."),
       param="SmartCruiseControlMap")
 
+    self.scc_model_speed_toggle = toggle_item_sp(
+      title=tr("Smart Cruise Control - Model Speed (Alpha)"),
+      description=tr("When the driving model plans to go slower than you are going, lower the cruise speed with the cruise buttons. " +
+                     "It never raises the speed, leaves following the car ahead to the stock cruise, and cannot stop the car: " +
+                     "you will be told to brake if the model wants to stop."),
+      param="SmartCruiseControlModelSpeed")
+
     self.scc_merge_toggle = toggle_item_sp(
       title=tr("Smart Cruise Control - Merge (Alpha)"),
       description=tr("On the highway, lower the cruise speed when a vehicle in the next lane on the right is moving into your lane, " +
@@ -129,6 +136,7 @@ class CruiseLayout(Widget):
       self.icbm_toggle,
       self.scc_v_toggle,
       self.scc_m_toggle,
+      self.scc_model_speed_toggle,
       self.scc_merge_toggle,
       self.scc_merge_test_toggle,
       self.scc_merge_both_sides_toggle,
