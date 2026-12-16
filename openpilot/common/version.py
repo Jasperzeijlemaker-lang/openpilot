@@ -4,6 +4,7 @@ from functools import cache
 import json
 import os
 import pathlib
+import re
 import subprocess
 
 from openpilot.common.basedir import BASEDIR
@@ -51,6 +52,12 @@ sunnylink_consent_declined: str = "-1"
 def get_version(path: str = BASEDIR) -> str:
   with open(os.path.join(path, "openpilot", "sunnypilot", "common", "version.h")) as _versionf:
     version = _versionf.read().split('"')[1]
+  # Fork version goes after a "-", so short_version and backups still see the sunnypilot version
+  try:
+    with open(os.path.join(path, "openpilot", "sunnypilot", "common", "fork_version.h")) as _forkf:
+      version += "-fork" + re.search(r'FORK_VERSION "([^"]+)"', _forkf.read()).group(1)
+  except (OSError, AttributeError):
+    pass
   return version
 
 
