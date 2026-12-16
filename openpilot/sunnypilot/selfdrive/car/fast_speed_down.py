@@ -21,10 +21,20 @@ from openpilot.common.swaglog import cloudlog
 PARAM = "FastSpeedDown"
 CARS = ("HYUNDAI_IONIQ_6",)
 STOCK_INTERVAL = 0.2  # s between presses, as in sunnypilot
-FAST_INTERVAL = 0.1  # s between "speed down" presses
+FAST_INTERVAL = 0.1  # s between "speed down" presses, and "speed up" presses while catching up (fork 1.3)
+CATCH_UP_MARGIN = 0.5  # m/s
 STOCK_SOURCE_SHA = "6ea146c54066ec2c"  # first 16 hex digits of sha256 of the stock method's source
 _COPIES = 20
 _COUNTER_OFFSETS = (1, 1, 0, None)
+
+
+def _catching_up(CS) -> bool:
+  """Set speed is below the speed we drive: we are coming back from a slowdown, so press "speed up" fast too.
+  Above our speed (driver raising the max) the stock pace stays."""
+  try:
+    return float(CS.out.cruiseState.speed) < float(CS.out.vEgo) - CATCH_UP_MARGIN
+  except Exception:
+    return False
 
 
 def make_method(DT_CTRL, HyundaiFlags, Buttons, create_buttons):
@@ -34,7 +44,7 @@ def make_method(DT_CTRL, HyundaiFlags, Buttons, create_buttons):
     if self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
       pass
     else:
-      interval = FAST_INTERVAL if send_button == Buttons.SET_DECEL else STOCK_INTERVAL
+      interval = FAST_INTERVAL if send_button == Buttons.SET_DECEL or _catching_up(CS) else STOCK_INTERVAL
       if (self.frame - self.last_button_frame) * DT_CTRL > interval:
         self.button_frame += 1
         button_counter_offset = _COUNTER_OFFSETS[self.button_frame % 4]

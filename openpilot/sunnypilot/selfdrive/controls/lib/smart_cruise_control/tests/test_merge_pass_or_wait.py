@@ -177,7 +177,8 @@ class TestPassOrWait(Base):
     for _ in range(int(6. / DT_MDL)):
       self.scc.update({'modelV2': make_model([]), 'carState': cs, 'cameraVehiclesSP': make_vehicles([])}, True, False, V_EGO, 0., V_EGO)
       held += self.scc.state == MergeState.holding
-    assert 0.8 / DT_MDL <= held <= 1.2 / DT_MDL
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.merge_controller import _HOLD_TIME
+    assert (_HOLD_TIME - 0.1) / DT_MDL <= held <= (_HOLD_TIME + 0.2) / DT_MDL   # short: 0.3 s since fork 1.3
 
   # ----- brake warning -----
 

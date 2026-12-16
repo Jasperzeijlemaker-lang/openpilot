@@ -59,6 +59,13 @@ class TestModelSpeed:
     assert self.ms.output_v_target > low + 3.
     assert not self.ms.slowing
 
+  def test_lets_go_at_once_when_the_model_is_done_slowing(self):
+    # owner, fork 1.3: it kept slowing ~2 s after the reason was gone. Going back up must not be smoothed.
+    self.drive(model([(0., V_EGO), (2.5, 22.), (10., 22.)]), 2.)
+    assert self.ms.output_v_target < 23.
+    self.drive(steady(V_EGO), 1. / 20)             # one model frame later the plan is flat again
+    assert self.ms.output_v_target > V_EGO - 0.6
+
   def test_ramp_up_looks_ahead(self):
     # merging onto the highway at 20 m/s, the plan climbs to 30 m/s: aim for where it will be in 3 s, not where it is now
     self.drive(model([(0., 20.), (3., 26.), (8., 30.)]), 2., v_ego=20.)

@@ -31,7 +31,7 @@ PARAM = "SmartCruiseControlModelSpeed"
 SLOW_WINDOW = (0.5, 3.0)   # s: slowing down, aim for the slowest point of the plan in this window (be early)
 T_AHEAD = 3.0              # s: speeding up, aim for where the plan is this far ahead (cruise buttons are slow)
 DOWN_DEADBAND = 0.5        # m/s below our speed before the plan counts as slowing
-FILTER_TAU = 0.5           # s: smoothing of the target
+FILTER_TAU = 0.5           # s: smoothing of the target, on the way down only (going back up is immediate)
 HYSTERESIS = 0.5           # m/s (~1 mph): the target only moves when the plan moved this much, so buttons don't hunt
 LEAD_PROB = 0.5            # the model must be at least this sure about a car in front to count it
 LEAD_MAX_DIST = 80.        # m
@@ -104,10 +104,15 @@ class SmartCruiseControlModelSpeed:
     self.v_plan_raw, stop = self.plan_target(md, v_ego)
     if self._v_filt is None:
       self._v_filt = self.v_plan_raw
-    self._v_filt += self._alpha * (self.v_plan_raw - self._v_filt)
+    if self.v_plan_raw >= self._v_filt:
+      self._v_filt = self.v_plan_raw   # the model is done slowing: let go at once
+    else:
+      self._v_filt += self._alpha * (self.v_plan_raw - self._v_filt)
 
     target = min(self._v_filt, v_cruise_setpoint)
-    if not self.active or abs(target - self.output_v_target) >= HYSTERESIS or target >= v_cruise_setpoint:
+    # Coming back up from a slowdown skips the hysteresis, so the cruise stops braking at once.
+    letting_go = self.active and target > self.output_v_target and self.output_v_target < v_ego - DOWN_DEADBAND
+    if not self.active or abs(target - self.output_v_target) >= HYSTERESIS or target >= v_cruise_setpoint or letting_go:
       self.output_v_target = float(target)
     self.active = True
     self.output_a_target = float(md.action.desiredAcceleration)

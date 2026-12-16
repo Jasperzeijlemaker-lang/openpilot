@@ -227,8 +227,10 @@ _SANE_ACCEL = 5.  # m/s^2
 
 # --- Timing ---
 _ENTER_TIME = 0.25  # s. A candidate must persist this long before we slow down
-_LOST_TIME = 0.5  # s. Candidate gone for this long: stop tracking it, start the hold timer
-_HOLD_TIME = 1.  # s. Keep the reduced speed this long after the vehicle is gone or has merged
+_LOST_TIME = 0.4  # s. Candidate gone for this long: stop tracking it, start the hold timer (0.5 before fork 1.3).
+# Not shorter: Vehicle Watch can drop a car for a few frames, and that must not end the slowdown.
+_HOLD_TIME = 0.3  # s. Keep the reduced speed this long after the vehicle is gone or has merged.
+# Owner, fork 1.3: it kept slowing ~2 s after the car was gone and got honked at. Was 1 s.
 _MAX_EVENT_TIME = 40.  # s. Hard cap on one slowdown, guards against a stuck false detection
 # Once the vehicle we slowed for is in our lane, the car's own cruise follows it (and that cruise can brake).
 # Asked for by the owner: let go right away so the gap closes, instead of holding the lower speed for 3 s.

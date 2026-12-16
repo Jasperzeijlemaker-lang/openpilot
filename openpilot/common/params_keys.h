@@ -302,7 +302,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SmartCruiseControlMergeNet", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"SmartCruiseControlModelSpeed", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"VehicleWatchWideCamera", {PERSISTENT | BACKUP, BOOL, "1"}},
-    {"SmartCruiseControlMergeTestOnly", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"SmartCruiseControlMergeTestOnly", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"ForkSettingsMigration", {PERSISTENT, INT, "0"}},
     {"SmartCruiseControlVision", {PERSISTENT | BACKUP, BOOL, "0"}},
 
     // Torque lateral control custom params

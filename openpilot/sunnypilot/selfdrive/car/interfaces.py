@@ -129,7 +129,26 @@ def _apply_measured_torque_tune(CP: structs.CarParams) -> bool:
   return changed
 
 
+FORK_SETTINGS_MIGRATION = 1
+
+
+def _migrate_fork_settings(params: Params | None = None) -> None:
+  """One-time setting changes for this fork. A changed default only reaches fresh installs, so flip stored values here.
+  1 (fork 1.3): Merge Assist out of test-only mode, so it really slows the car (owner asked)."""
+  if params is None:
+    params = Params()
+  try:
+    done = int(params.get("ForkSettingsMigration", return_default=True) or 0)
+  except (TypeError, ValueError):
+    done = 0
+  if done < 1:
+    params.put_bool("SmartCruiseControlMergeTestOnly", False)
+  if done < FORK_SETTINGS_MIGRATION:
+    params.put("ForkSettingsMigration", FORK_SETTINGS_MIGRATION)
+
+
 def setup_interfaces(CI: CarInterfaceBase, params: Params | None = None) -> None:
+  _migrate_fork_settings(params)
   enforce_torque = _enforce_torque_lateral_control(CI.CP, params)
   nnlc_enabled = _initialize_neural_network_lateral_control(CI.CP, CI.CP_SP, params)
   _initialize_intelligent_cruise_button_management(CI.CP, CI.CP_SP, params)

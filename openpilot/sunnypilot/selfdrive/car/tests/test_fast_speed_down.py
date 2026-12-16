@@ -35,13 +35,15 @@ def stock_method(monkeypatch):
   return original
 
 
-def presses(method, button, seconds=3., flags=int(HyundaiFlags.CANFD)):
+def presses(method, button, seconds=3., flags=int(HyundaiFlags.CANFD), set_speed=None, v_ego=None):
   """Run a press method the way the car controller does. Returns the list of (time, messages) for every burst sent."""
   me = types.SimpleNamespace(CP=types.SimpleNamespace(flags=flags), frame=0, last_button_frame=0, button_frame=0)
   out = []
   for frame in range(int(seconds / DT_CTRL)):
     me.frame = frame
     cs = types.SimpleNamespace(buttons_counter=(frame // 2) % 16)   # the car's own button message counts up at 50 Hz
+    if set_speed is not None:
+      cs.out = types.SimpleNamespace(vEgo=v_ego, cruiseState=types.SimpleNamespace(speed=set_speed))
     sent = method(me, None, cs, None, button)
     if sent:
       out.append((round(frame * DT_CTRL, 2), sent))
@@ -58,6 +60,16 @@ class TestFastSpeedDown:
 
   def test_speed_up_presses_are_exactly_as_stock(self, stock_method):
     assert presses(fast_method(), Buttons.RES_ACCEL) == presses(stock_method, Buttons.RES_ACCEL)
+
+  def test_speed_up_is_fast_while_catching_back_up(self, stock_method):
+    # set speed 25 m/s, driving 27 m/s: coming back from a slowdown, the car would keep braking. Press up fast.
+    stock = presses(stock_method, Buttons.RES_ACCEL)
+    fast = presses(fast_method(), Buttons.RES_ACCEL, set_speed=25., v_ego=27.)
+    assert 1.8 < len(fast) / len(stock) < 2.2
+
+  def test_speed_up_is_stock_when_raising_the_max(self, stock_method):
+    # set speed above our speed: the driver (or the plan) is raising it, keep the stock pace
+    assert presses(fast_method(), Buttons.RES_ACCEL, set_speed=30., v_ego=27.) == presses(stock_method, Buttons.RES_ACCEL)
 
   def test_with_the_stock_wait_speed_down_presses_are_exactly_as_stock(self, stock_method, monkeypatch):
     monkeypatch.setattr(fsd, "FAST_INTERVAL", fsd.STOCK_INTERVAL)

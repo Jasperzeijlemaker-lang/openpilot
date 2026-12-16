@@ -20,6 +20,10 @@ from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
+SET_SPEED_LEASH = 5. * CV.MPH_TO_MS  # m/s: our set speed is never more than this below the car's speed
+LEASHED_SOURCES = (custom.LongitudinalPlanSP.LongitudinalPlanSource.sccMerge,
+                   custom.LongitudinalPlanSP.LongitudinalPlanSource.sccModel)
+
 LongitudinalPlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 EventNameSP = custom.OnroadEventSP.EventName
 
@@ -107,6 +111,11 @@ class LongitudinalPlannerSP:
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
+    if self.source in LEASHED_SOURCES and not long_override:
+      # The car's own cruise brakes until it reaches the set speed. A set speed far below our speed means it keeps
+      # braking after the reason is gone, while the buttons climb back up. Keep the set speed just under our speed
+      # and let it walk down with the car instead (owner, fork 1.3: kept slowing ~2 s, got honked at).
+      self.output_v_target = max(self.output_v_target, min(v_ego - SET_SPEED_LEASH, v_cruise))
     if self.source == LongitudinalPlanSource.sccModel and self.scc.model_speed.slowing and not self.scc.model_speed.wants_stop:
       self.events_sp.add(EventNameSP.modelSpeedSlowing)
     return self.output_v_target, self.output_a_target
